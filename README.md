@@ -34,6 +34,26 @@ Invoke-WebRequest http://127.0.0.1:5000/api/health | Select-Object StatusCode, C
 If port 5000 is already in use, add `--port 5001` to the start command and use
 port 5001 in the browser URL and check command.
 
+## Run tests
+
+With the project dependencies installed, run this command from the project
+directory using its Python environment:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+On Windows, activate `.venv` first or replace `python` with
+`.\.venv\Scripts\python.exe`.
+
+The tests use Python's built-in `unittest` framework, so no additional testing
+package is needed. The health endpoint test uses Flask's test client to check
+the HTTP status, JSON content type, and response data without starting a server.
+It does not exercise Gunicorn, Docker, or network connections.
+
+CI can run the same command after installing `requirements.txt`. A failed test
+returns a nonzero exit code, allowing CI to mark the run as failed.
+
 ## How the app works
 
 In `app.py`, `Flask(__name__)` creates the application. The line
