@@ -43,9 +43,39 @@ There are no HTML templates needed for this endpoint.
 
 This follows Flask's [minimal application and JSON response documentation](https://flask.palletsprojects.com/en/stable/quickstart/).
 
+## Run locally with Docker
+
+Build the image from the project directory:
+
+```powershell
+docker build -t wordgame:local .
+```
+
+Start a container:
+
+```powershell
+docker run --rm --name wordgame-local -p 127.0.0.1:8000:8000 wordgame:local
+```
+
+Visit <http://127.0.0.1:8000/api/health>. The expected response is
+`{"status":"ok"}`.
+
+Stop the container with Ctrl+C in its terminal. Docker removes the stopped
+container but keeps the image.
+
+After changing application code or the Dockerfile, rebuild the image and
+recreate the container to use the changes.
+
+Gunicorn uses its threaded worker with two threads. The original single
+synchronous worker was restarted by Gunicorn's watchdog when a test connection
+sent no request data for 45 seconds. With the threaded worker, the same test
+left the health endpoint responsive and produced no worker timeout or restart.
+This verifies the reproduced idle-connection case; it is not a load test.
+
 ## Deployment status
 
-This is the local starting point. The VPS has not been changed by this setup.
-The local command runs Flask's development server. The planned VPS deployment
-uses Gunicorn inside Docker, with Caddy forwarding `/api/*` requests to it.
+The health endpoint has been verified locally using both Flask's development
+server and Gunicorn inside Docker. The VPS has not been changed by this setup.
+The planned VPS deployment uses Caddy to forward `/api/*` requests to the
+Dockerized API. VPS deployment is the next milestone.
 See `WORDGAME-DESIGN.md` for the milestones.
