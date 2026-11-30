@@ -1,0 +1,28 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Generate version
+        id: version
+        run: |
+          VERSION="$(cat VERSION).${GITHUB_RUN_NUMBER}"
+          echo "tag=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Build Docker image
+        run: docker build -t wordgame:${{ steps.version.outputs.tag }} .
+        
