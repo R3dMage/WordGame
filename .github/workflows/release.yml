@@ -25,7 +25,7 @@ jobs:
           echo "tag=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Build Docker image
-        run: docker build -t wordgame:${{ steps.version.outputs.tag }} .
+        run: docker build -t ghcr.io/r3dmage/wordgame:${{ steps.version.outputs.tag }} .
 
       - name: Authenticate with GHCR
         env:
