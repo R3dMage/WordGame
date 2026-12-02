@@ -71,16 +71,4 @@ jobs:
             -o IdentitiesOnly=yes \
             -o BatchMode=yes \
             -o StrictHostKeyChecking=yes \
-            "$VPS_USER@$VPS_HOST" "bash -s -- '$APP_VERSION'" <<'REMOTE'
-          set -e
-
-          cd ~/wordgame
-          sudo -n docker pull "ghcr.io/r3dmage/wordgame:$1"
-          printf 'APP_VERSION=%s\n' "$1" > .env
-          sudo -n docker compose up -d
-
-          curl --fail --silent --show-error \
-            --retry 10 --retry-connrefused --retry-delay 2 \
-            --max-time 5 \
-            http://127.0.0.1:8000/api/health
-          REMOTE
+            "$VPS_USER@$VPS_HOST" "bash ~/wordgame/deploy.sh '$APP_VERSION'"
