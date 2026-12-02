@@ -1,0 +1,6 @@
+services:
+  wordgame:
+    image: ghcr.io/r3dmage/wordgame:${APP_VERSION}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
