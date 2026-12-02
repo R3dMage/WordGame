@@ -14,6 +14,9 @@ jobs:
   publish:
     runs-on: ubuntu-latest
 
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+
     steps:
       - name: Checkout source code
         uses: actions/checkout@v5
@@ -41,6 +44,11 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Show deployment version
+        env:
+          APP_VERSION: ${{ needs.publish.outputs.tag }}
+        run: echo "$APP_VERSION"
+
       - name: Configure SSH
         env:
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
