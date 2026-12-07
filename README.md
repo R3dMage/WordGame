@@ -71,17 +71,28 @@ Build the image from the project directory:
 docker build -t wordgame:local .
 ```
 
-Start a container:
+Create a local data directory, then start a container with a bind mount:
 
 ```powershell
-docker run --rm --name wordgame-local -p 127.0.0.1:8000:8000 wordgame:local
+New-Item -ItemType Directory -Force .\data | Out-Null
+docker run --rm --name wordgame-local -p 127.0.0.1:8000:8000 --mount "type=bind,source=$($PWD.Path)\data,target=/data" wordgame:local
 ```
 
 Visit <http://127.0.0.1:8000/api/health>. The expected response is
 `{"status":"ok"}`.
 
 Stop the container with Ctrl+C in its terminal. Docker removes the stopped
-container but keeps the image.
+container but keeps the image and any files in `data`. These local commands
+use the image's default `appuser`. VPS deployment instead selects the named
+host service account `wordgame`, which owns the data directory. See
+[deployment/README.md](deployment/README.md) for server preparation.
+
+The image sets `WORDGAME_DATABASE=/data/wordgame.sqlite3` for future storage
+work. The current health-only app does not use that setting or create a database.
+
+Gunicorn's optional management socket is currently disabled in the extracted
+deployment configuration. This remains an unresolved choice; see
+[OPEN-QUESTIONS.md](OPEN-QUESTIONS.md) before treating it as permanent.
 
 After changing application code or the Dockerfile, rebuild the image and
 recreate the container to use the changes.
@@ -94,8 +105,16 @@ This verifies the reproduced idle-connection case; it is not a load test.
 
 ## Deployment status
 
-The health endpoint has been verified locally using both Flask's development
-server and Gunicorn inside Docker. The VPS has not been changed by this setup.
-The planned VPS deployment uses Caddy to forward `/api/*` requests to the
-Dockerized API. VPS deployment is the next milestone.
-See `WORDGAME-DESIGN.md` for the milestones.
+The existing release workflow deploys merges to `main`. This branch prepares a
+persistent bind mount and selects the VPS's named `wordgame` service account;
+it keeps the application at its existing health endpoint.
+
+Deployment continues to connect as `debian`. Before merging, prepare
+`/srv/wordgame` owned by `debian` and `/srv/wordgame/data` owned by the
+`wordgame` service account, as described in
+[deployment/README.md](deployment/README.md). The workflow uploads and runs its
+deployment files from `/srv/wordgame`; Compose mounts its `data` subdirectory
+at `/data` inside the container. Deployment refuses to proceed if the service
+account or data directory is missing. This branch makes no VPS changes itself.
+
+See `WORDGAME-DESIGN.md` for the remaining game milestones.
