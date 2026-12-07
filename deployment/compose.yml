@@ -1,6 +1,13 @@
 services:
   wordgame:
     image: ghcr.io/r3dmage/wordgame:${APP_VERSION}
+    user: "${WORDGAME_UID:?Run deploy.sh to select the wordgame account}:${WORDGAME_GID:?Run deploy.sh to select the wordgame account}"
     restart: unless-stopped
     ports:
       - "127.0.0.1:8000:8000"
+    volumes:
+      - type: bind
+        source: ./data
+        target: /data
+        bind:
+          create_host_path: false

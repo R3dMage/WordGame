@@ -9,6 +9,9 @@ RUN python -m pip install --no-cache-dir -r requirements.txt
 COPY app.py .
 
 RUN useradd --create-home appuser
+RUN mkdir /data && chown appuser:appuser /data
+ENV WORDGAME_DATABASE=/data/wordgame.sqlite3
 USER appuser
 
-CMD ["gunicorn", "--worker-class", "gthread", "--threads", "2", "--bind", "0.0.0.0:8000", "app:app"]
+# Docker handles lifecycle; an overridden runtime user does not need a home socket.
+CMD ["gunicorn", "--no-control-socket", "--worker-class", "gthread", "--threads", "2", "--bind", "0.0.0.0:8000", "app:app"]

@@ -68,14 +68,14 @@ jobs:
             -o IdentitiesOnly=yes \
             -o BatchMode=yes \
             -o StrictHostKeyChecking=yes \
-            "$VPS_USER@$VPS_HOST" "mkdir -p ~/wordgame"
+            "$VPS_USER@$VPS_HOST" "mkdir -p /srv/wordgame"
 
           scp -i ~/.ssh/wordgame-deploy \
             -o IdentitiesOnly=yes \
             -o BatchMode=yes \
             -o StrictHostKeyChecking=yes \
             deployment/compose.yml deployment/deploy.sh \
-            "$VPS_USER@$VPS_HOST:~/wordgame/"
+            "$VPS_USER@$VPS_HOST:/srv/wordgame/"
 
       - name: Deploy application
         env:
@@ -92,4 +92,4 @@ jobs:
             -o IdentitiesOnly=yes \
             -o BatchMode=yes \
             -o StrictHostKeyChecking=yes \
-            "$VPS_USER@$VPS_HOST" "bash ~/wordgame/deploy.sh '$APP_VERSION'"
+            "$VPS_USER@$VPS_HOST" "bash /srv/wordgame/deploy.sh '$APP_VERSION'"
