@@ -13,7 +13,7 @@ class UnsupportedSchemaError(RuntimeError):
 
 
 class SqliteGameStorage(GameStorage):
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
 
     def __init__(self, database_path: str | Path, timeout_seconds: float = 5):
         self.database_path = Path(database_path)
@@ -26,30 +26,38 @@ class SqliteGameStorage(GameStorage):
             version = database.execute("PRAGMA user_version").fetchone()[0]
             if version == self.SCHEMA_VERSION:
                 return
-            if version != 0:
+            if version not in (0, 1):
                 raise UnsupportedSchemaError(f"Unsupported database schema version: {version}")
+            if version == 0:
+                database.execute("""
+                    CREATE TABLE sessions (
+                        token_hash TEXT PRIMARY KEY,
+                        expires_at INTEGER NOT NULL
+                    )
+                """)
+                database.execute("""
+                    CREATE TABLE games (
+                        id TEXT PRIMARY KEY,
+                        status TEXT NOT NULL CHECK (status IN ('waiting', 'ready'))
+                    )
+                """)
+                database.execute("""
+                    CREATE TABLE game_seats (
+                        game_id TEXT NOT NULL REFERENCES games(id),
+                        seat INTEGER NOT NULL CHECK (seat IN (1, 2)),
+                        session_hash TEXT NOT NULL REFERENCES sessions(token_hash),
+                        PRIMARY KEY (game_id, seat),
+                        UNIQUE (game_id, session_hash)
+                    )
+                """)
+            # Version 1 already has the session, game, and seat tables.
             database.execute("""
-                CREATE TABLE sessions (
-                    token_hash TEXT PRIMARY KEY,
-                    expires_at INTEGER NOT NULL
+                CREATE TABLE game_invites (
+                    invite_hash TEXT NOT NULL PRIMARY KEY,
+                    game_id TEXT NOT NULL UNIQUE REFERENCES games(id)
                 )
             """)
-            database.execute("""
-                CREATE TABLE games (
-                    id TEXT PRIMARY KEY,
-                    status TEXT NOT NULL CHECK (status IN ('waiting', 'ready'))
-                )
-            """)
-            database.execute("""
-                CREATE TABLE game_seats (
-                    game_id TEXT NOT NULL REFERENCES games(id),
-                    seat INTEGER NOT NULL CHECK (seat IN (1, 2)),
-                    session_hash TEXT NOT NULL REFERENCES sessions(token_hash),
-                    PRIMARY KEY (game_id, seat),
-                    UNIQUE (game_id, session_hash)
-                )
-            """)
-            database.execute("PRAGMA user_version = 1")
+            database.execute("PRAGMA user_version = 2")
 
     def find_session(self, token_hash: str) -> Session | None:
         with self._connection() as database:
@@ -76,6 +84,10 @@ class SqliteGameStorage(GameStorage):
             database.execute(
                 "INSERT INTO game_seats (game_id, seat, session_hash) VALUES (?, ?, ?)",
                 (creation.game_id, creation.seat, creation.session_hash),
+            )
+            database.execute(
+                "INSERT INTO game_invites (invite_hash, game_id) VALUES (?, ?)",
+                (creation.invite_hash, creation.game_id),
             )
 
     @contextmanager

@@ -17,3 +17,7 @@ class IdentifierGenerator(ABC):
     @abstractmethod
     def new_session_token(self) -> str:
         """Return an unguessable private session credential."""
+
+    @abstractmethod
+    def new_invite_code(self) -> str:
+        """Return an unguessable private game invitation code."""

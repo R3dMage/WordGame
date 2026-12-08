@@ -22,33 +22,41 @@ class CreateGameEndpointTests(unittest.TestCase):
         self.app.config["TESTING"] = True
         self.creator_client = self.app.test_client()
 
-    def test_first_request_persists_game_and_seat_with_hashed_session_credential(self):
+    def test_first_request_persists_game_seat_and_hashed_session_and_invite(self):
         creation_response = self.creator_client.post("/api/games")
 
         created_game = creation_response.get_json()
         session_token = self.creator_client.get_cookie("wordgame_session").value
         expected_hash = hashlib.sha256(session_token.encode()).hexdigest()
+        invite_code = created_game["invite_code"]
+        expected_invite_hash = hashlib.sha256(invite_code.encode()).hexdigest()
         with closing(sqlite3.connect(self.database_path)) as database:
             sessions = database.execute("SELECT token_hash FROM sessions").fetchall()
             games = database.execute("SELECT id, status FROM games").fetchall()
             seats = database.execute("SELECT game_id, seat, session_hash FROM game_seats").fetchall()
+            invites = database.execute("SELECT invite_hash, game_id FROM game_invites").fetchall()
         self.assertEqual(creation_response.status_code, 201)
         self.assertEqual(created_game["status"], "waiting")
         self.assertEqual(created_game["seat"], 1)
         self.assertEqual(sessions, [(expected_hash,)])
         self.assertEqual(games, [(created_game["game_id"], "waiting")])
         self.assertEqual(seats, [(created_game["game_id"], 1, expected_hash)])
+        self.assertEqual(invites, [(expected_invite_hash, created_game["game_id"])])
+        self.assertNotEqual(invite_code, session_token)
         self.assertNotIn(session_token.encode(), self.database_path.read_bytes())
+        self.assertNotIn(invite_code.encode(), self.database_path.read_bytes())
 
     def test_second_creation_reuses_session_and_keeps_both_seats(self):
         first_creation_response = self.creator_client.post("/api/games")
         self.assertEqual(first_creation_response.status_code, 201)
         first_game_id = first_creation_response.get_json()["game_id"]
+        first_invite_code = first_creation_response.get_json()["invite_code"]
         original_token = self.creator_client.get_cookie("wordgame_session").value
 
         second_creation_response = self.creator_client.post("/api/games")
 
         second_game_id = second_creation_response.get_json()["game_id"]
+        second_invite_code = second_creation_response.get_json()["invite_code"]
         current_token = self.creator_client.get_cookie("wordgame_session").value
         expected_hash = hashlib.sha256(original_token.encode()).hexdigest()
         with closing(sqlite3.connect(self.database_path)) as database:
@@ -62,10 +70,17 @@ class CreateGameEndpointTests(unittest.TestCase):
         self.assertEqual(second_creation_response.status_code, 201)
         self.assertNotEqual(first_game_id, second_game_id)
         self.assertEqual(current_token, original_token)
+        self.assertNotEqual(first_invite_code, second_invite_code)
         self.assertNotIn("Set-Cookie", second_creation_response.headers)
         self.assertEqual(session_count, 1)
         self.assertEqual(first_seat, (1, expected_hash))
         self.assertEqual(second_seat, (1, expected_hash))
+        with closing(sqlite3.connect(self.database_path)) as database:
+            invites = dict(database.execute("SELECT game_id, invite_hash FROM game_invites"))
+        self.assertEqual(invites, {
+            first_game_id: hashlib.sha256(first_invite_code.encode()).hexdigest(),
+            second_game_id: hashlib.sha256(second_invite_code.encode()).hexdigest(),
+        })
 
     def test_restarted_application_recognizes_existing_session(self):
         first_creation_response = self.creator_client.post("/api/games")

@@ -20,9 +20,9 @@ class GameStorage(ABC):
 
     @abstractmethod
     def save_creation(self, creation: GameCreation) -> None:
-        """Atomically save the game, creator seat, and optional new session.
+        """Atomically save the game, invite, creator seat, and optional new session.
 
         Failure must leave all previously stored data unchanged. Implementations
         raise StorageUnavailable for contention, or StorageError otherwise.
-        Raw session credentials must never be persisted.
+        Raw session credentials and invite codes must never be persisted.
         """

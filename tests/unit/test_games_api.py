@@ -12,18 +12,20 @@ class CreateGameApiTests(unittest.TestCase):
     def setUp(self):
         self.create_game_service_mock = Mock(spec_set=CreateGameService)
         self.create_game_service_mock.execute.return_value = CreateGameResult(
-            "created-game", "waiting", 1, "new-session-token", 3600
+            "created-game", "waiting", 1, "new-session-token", 3600,
+            invite_code="private-invite-code",
         )
         self.app = create_app(self.create_game_service_mock)
         self.app.config["TESTING"] = True
         self.api_client = self.app.test_client()
 
-    def test_post_returns_created_waiting_game_and_first_seat(self):
+    def test_post_returns_created_waiting_game_first_seat_and_invite(self):
         creation_response = self.api_client.post("/api/games")
 
         self.assertEqual(creation_response.status_code, 201)
         self.assertEqual(creation_response.get_json(), {
             "game_id": "created-game", "status": "waiting", "seat": 1,
+            "invite_code": "private-invite-code",
         })
         self.assertEqual(creation_response.mimetype, "application/json")
         self.assertEqual(creation_response.headers["Location"], "/api/games/created-game")
@@ -63,13 +65,14 @@ class CreateGameApiTests(unittest.TestCase):
 
     def test_reused_session_does_not_replace_cookie(self):
         self.create_game_service_mock.execute.return_value = CreateGameResult(
-            "created-game", "waiting", 1, None, 3600
+            "created-game", "waiting", 1, None, 3600, invite_code="another-invite-code",
         )
 
         creation_response = self.api_client.post("/api/games")
 
         self.assertEqual(creation_response.status_code, 201)
         self.assertNotIn("Set-Cookie", creation_response.headers)
+        self.assertEqual(creation_response.get_json()["invite_code"], "another-invite-code")
 
     def test_busy_storage_returns_retryable_response_without_cookie(self):
         self.create_game_service_mock.execute.side_effect = StorageUnavailable("busy")

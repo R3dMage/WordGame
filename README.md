@@ -5,11 +5,19 @@ A Flask API for an asynchronous word game. Currently implemented:
 | Endpoint | Behavior |
 | --- | --- |
 | `GET /api/health` | Return HTTP 200 and `{"status":"ok"}`. |
-| `POST /api/games` | Create a waiting game and assign seat one to the caller's session. Create a session if needed, or reuse an unexpired session. Return HTTP 201 with `game_id`, `status`, and `seat`. |
+| `POST /api/games` | Create a waiting game and assign seat one to the caller's session. Create a session if needed, or reuse an unexpired session. Return HTTP 201 with `game_id`, `status`, `seat`, and a private `invite_code`. |
 
-Joining, reading a game, and invitation generation are not implemented yet.
+Joining, invite redemption, and reading a game are not implemented yet.
 The creation response includes a `Location` header for the future game resource;
 its GET endpoint is not implemented yet.
+
+Every created game receives an independent invite code, including when the
+caller reuses a session. The response returns the original code; SQLite stores
+only its SHA-256 hash in `game_invites`. Each row represents an outstanding
+invitation, with at most one invitation per game. Invites have no automatic
+expiry in this increment. Keep the code from the creation response: recovery
+and replacement are not implemented. If the response is lost after creation,
+creating another game leaves the first game stored and unused.
 
 ## Run locally on Windows
 
@@ -81,11 +89,11 @@ Docker image if tests pass. It does not currently measure or enforce coverage.
 - `api/create_game_handler.py` contains the `CreateGameHttpHandler` class.
   `api/games_blueprint.py` registers it with the games Blueprint.
 - `application/create_game.py` handles session reuse, game creation, and the
-  first-seat assignment.
+  first-seat assignment, and invite generation and hashing.
 - `application/game_storage.py` and `application/creation_dependencies.py`
   define the storage, clock, and identifier-generator contracts.
 - `infrastructure/` provides SQLite storage and the system implementations of
-  those contracts. Storage saves the session, game, and seat in one transaction.
+  those contracts. Storage saves the session, game, seat, and invite in one transaction.
 - `startup.py` constructs the dependencies and supplies them to the Flask
   application factory in `app.py`.
 
@@ -105,10 +113,17 @@ origin checks, response caching, and cookie settings. Sessions currently have a
 fixed 90-day lifetime. Continued access after expiry and record cleanup remain
 [open questions](OPEN-QUESTIONS.md#session-expiry-and-continued-access-to-games).
 
-Startup initializes schema version 1 and rejects unsupported versions. This
-implementation expects a new database; archived prototype databases are not
-supported migration inputs. Preserve existing data and plan an explicit
-migration before changing the accepted schema.
+Startup creates new databases at schema version 2. Existing version-1 databases
+are upgraded automatically in a transaction: startup adds `game_invites`, retains
+the existing sessions, games, and seats, then records version 2. Existing games
+are retained without invites; the upgrade does not generate or deliver codes for
+them. Further starts leave version-2 databases unchanged. Other schema versions,
+including archived prototype databases, are not supported.
+
+Back up an existing database before deploying the upgrade. The version-1
+application cannot open version-2 databases, so reverting the application also
+requires restoring its matching database backup. To inspect the schema version
+in SQLite, run `PRAGMA user_version;`; after a successful upgrade it returns `2`.
 
 ## Run locally with Docker
 
