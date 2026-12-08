@@ -18,3 +18,6 @@ class SystemIdentifierGenerator(IdentifierGenerator):
 
     def new_session_token(self) -> str:
         return secrets.token_urlsafe(32)
+
+    def new_invite_code(self) -> str:
+        return secrets.token_urlsafe(32)

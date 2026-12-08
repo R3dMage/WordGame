@@ -29,6 +29,7 @@ class CreateGameHttpHandler(MethodView):
             game_id=creation_result.game_id,
             status=creation_result.status,
             seat=creation_result.seat,
+            invite_code=creation_result.invite_code,
         )
         creation_response.status_code = 201
         creation_response.headers["Location"] = f"/api/games/{creation_result.game_id}"

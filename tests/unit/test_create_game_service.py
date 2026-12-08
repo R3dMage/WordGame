@@ -17,6 +17,7 @@ class CreateGameServiceTests(unittest.TestCase):
         self.identifier_generator_mock = Mock(spec_set=IdentifierGenerator)
         self.identifier_generator_mock.new_session_token.return_value = "new-session-token"
         self.identifier_generator_mock.new_game_id.return_value = "new-game-id"
+        self.identifier_generator_mock.new_invite_code.return_value = "new-invite-code"
         self.create_game_service = CreateGameService(
             self.game_storage_mock,
             clock=self.clock_mock,
@@ -28,7 +29,8 @@ class CreateGameServiceTests(unittest.TestCase):
         expected_session_hash = hashlib.sha256(b"new-session-token").hexdigest()
         expected_session = Session(expected_session_hash, 1_700_003_600)
         expected_creation = GameCreation(
-            "new-game-id", "waiting", 1, expected_session_hash, expected_session
+            "new-game-id", "waiting", 1, expected_session_hash, expected_session,
+            invite_hash=hashlib.sha256(b"new-invite-code").hexdigest(),
         )
 
         creation_result = self.create_game_service.execute(None)
@@ -38,17 +40,24 @@ class CreateGameServiceTests(unittest.TestCase):
         self.assertEqual(creation_result.seat, 1)
         self.assertEqual(creation_result.new_session_token, "new-session-token")
         self.assertEqual(creation_result.session_max_age, 3600)
+        self.assertEqual(creation_result.invite_code, "new-invite-code")
+        self.identifier_generator_mock.new_invite_code.assert_called_once_with()
         self.game_storage_mock.find_session.assert_not_called()
         self.game_storage_mock.save_creation.assert_called_once_with(expected_creation)
 
     def test_valid_session_is_reused_for_another_game(self):
         existing_hash = hashlib.sha256(b"existing-token").hexdigest()
         self.game_storage_mock.find_session.return_value = Session(existing_hash, 1_700_000_001)
-        expected_creation = GameCreation("new-game-id", "waiting", 1, existing_hash, None)
+        expected_creation = GameCreation(
+            "new-game-id", "waiting", 1, existing_hash, None,
+            invite_hash=hashlib.sha256(b"new-invite-code").hexdigest(),
+        )
 
         creation_result = self.create_game_service.execute("existing-token")
 
         self.assertIsNone(creation_result.new_session_token)
+        self.assertEqual(creation_result.invite_code, "new-invite-code")
+        self.identifier_generator_mock.new_invite_code.assert_called_once_with()
         self.game_storage_mock.find_session.assert_called_once_with(existing_hash)
         self.game_storage_mock.save_creation.assert_called_once_with(expected_creation)
         self.identifier_generator_mock.new_session_token.assert_not_called()

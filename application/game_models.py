@@ -16,6 +16,7 @@ class GameCreation:
     seat: int
     session_hash: str
     new_session: Session | None
+    invite_hash: str
 
 
 @dataclass(frozen=True)
@@ -25,3 +26,4 @@ class CreateGameResult:
     seat: int
     new_session_token: str | None
     session_max_age: int
+    invite_code: str

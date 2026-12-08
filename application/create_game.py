@@ -41,11 +41,22 @@ class CreateGameService:
             new_session_token = self.identifier_generator.new_session_token()
             session_hash = hashlib.sha256(new_session_token.encode("utf-8")).hexdigest()
             new_session = Session(session_hash, now + self.session_lifetime_seconds)
+        invite_code = self.identifier_generator.new_invite_code()
+        invite_hash = hashlib.sha256(invite_code.encode("utf-8")).hexdigest()
         creation = GameCreation(
-            self.identifier_generator.new_game_id(), "waiting", 1, session_hash, new_session
+            game_id=self.identifier_generator.new_game_id(),
+            status="waiting",
+            seat=1,
+            session_hash=session_hash,
+            new_session=new_session,
+            invite_hash=invite_hash,
         )
         self.game_storage.save_creation(creation)
         return CreateGameResult(
-            creation.game_id, creation.status, creation.seat,
-            new_session_token, self.session_lifetime_seconds,
+            game_id=creation.game_id,
+            status=creation.status,
+            seat=creation.seat,
+            new_session_token=new_session_token,
+            session_max_age=self.session_lifetime_seconds,
+            invite_code=invite_code,
         )

@@ -34,3 +34,15 @@ class SystemDependencyTests(unittest.TestCase):
         self.assertRegex(first_token, r"^[A-Za-z0-9_-]{43}$")
         self.assertRegex(second_token, r"^[A-Za-z0-9_-]{43}$")
         self.assertNotEqual(first_token, second_token)
+
+    def test_invite_codes_are_distinct_url_safe_credentials(self):
+        identifier_generator = SystemIdentifierGenerator()
+
+        first_invite_code = identifier_generator.new_invite_code()
+        second_invite_code = identifier_generator.new_invite_code()
+        session_token = identifier_generator.new_session_token()
+
+        self.assertRegex(first_invite_code, r"^[A-Za-z0-9_-]{43}$")
+        self.assertRegex(second_invite_code, r"^[A-Za-z0-9_-]{43}$")
+        self.assertNotEqual(first_invite_code, second_invite_code)
+        self.assertNotEqual(first_invite_code, session_token)
