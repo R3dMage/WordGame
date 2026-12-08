@@ -1,0 +1,97 @@
+"""SQLite implementation of the application's atomic game-storage contract."""
+
+from contextlib import closing, contextmanager
+from pathlib import Path
+import sqlite3
+
+from application.game_models import GameCreation, Session
+from application.game_storage import GameStorage, StorageError, StorageUnavailable
+
+
+class UnsupportedSchemaError(RuntimeError):
+    """Startup cannot safely use this database version; existing data is retained."""
+
+
+class SqliteGameStorage(GameStorage):
+    SCHEMA_VERSION = 1
+
+    def __init__(self, database_path: str | Path, timeout_seconds: float = 5):
+        self.database_path = Path(database_path)
+        self.timeout_seconds = timeout_seconds
+
+    def initialize(self) -> None:
+        self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connection() as database:
+            database.execute("BEGIN IMMEDIATE")
+            version = database.execute("PRAGMA user_version").fetchone()[0]
+            if version == self.SCHEMA_VERSION:
+                return
+            if version != 0:
+                raise UnsupportedSchemaError(f"Unsupported database schema version: {version}")
+            database.execute("""
+                CREATE TABLE sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    expires_at INTEGER NOT NULL
+                )
+            """)
+            database.execute("""
+                CREATE TABLE games (
+                    id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL CHECK (status IN ('waiting', 'ready'))
+                )
+            """)
+            database.execute("""
+                CREATE TABLE game_seats (
+                    game_id TEXT NOT NULL REFERENCES games(id),
+                    seat INTEGER NOT NULL CHECK (seat IN (1, 2)),
+                    session_hash TEXT NOT NULL REFERENCES sessions(token_hash),
+                    PRIMARY KEY (game_id, seat),
+                    UNIQUE (game_id, session_hash)
+                )
+            """)
+            database.execute("PRAGMA user_version = 1")
+
+    def find_session(self, token_hash: str) -> Session | None:
+        with self._connection() as database:
+            session_row = database.execute(
+                "SELECT token_hash, expires_at FROM sessions WHERE token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+        if session_row is None:
+            return None
+        return Session(session_row["token_hash"], session_row["expires_at"])
+
+    def save_creation(self, creation: GameCreation) -> None:
+        with self._connection() as database:
+            database.execute("BEGIN IMMEDIATE")
+            if creation.new_session is not None:
+                database.execute(
+                    "INSERT INTO sessions (token_hash, expires_at) VALUES (?, ?)",
+                    (creation.new_session.token_hash, creation.new_session.expires_at),
+                )
+            database.execute(
+                "INSERT INTO games (id, status) VALUES (?, ?)",
+                (creation.game_id, creation.status),
+            )
+            database.execute(
+                "INSERT INTO game_seats (game_id, seat, session_hash) VALUES (?, ?, ?)",
+                (creation.game_id, creation.seat, creation.session_hash),
+            )
+
+    @contextmanager
+    def _connection(self):
+        try:
+            # closing releases the connection; the inner context commits or rolls back.
+            with closing(sqlite3.connect(
+                self.database_path,
+                timeout=self.timeout_seconds,
+                autocommit=sqlite3.LEGACY_TRANSACTION_CONTROL,
+            )) as database:
+                database.row_factory = sqlite3.Row
+                database.execute("PRAGMA foreign_keys = ON")
+                with database:
+                    yield database
+        except sqlite3.Error as error:
+            if error.sqlite_errorname.startswith(("SQLITE_BUSY", "SQLITE_LOCKED")):
+                raise StorageUnavailable("Game storage is busy") from error
+            raise StorageError("Game storage operation failed") from error
