@@ -1,8 +1,15 @@
 # Wordgame
 
-A small Flask API for an asynchronous word game. The current app has one endpoint:
+A Flask API for an asynchronous word game. Currently implemented:
 
-`GET /api/health` returns HTTP 200 and `{"status":"ok"}`.
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /api/health` | Return HTTP 200 and `{"status":"ok"}`. |
+| `POST /api/games` | Create a waiting game and assign seat one to the caller's session. Create a session if needed, or reuse an unexpired session. Return HTTP 201 with `game_id`, `status`, and `seat`. |
+
+Joining, reading a game, and invitation generation are not implemented yet.
+The creation response includes a `Location` header for the future game resource;
+its GET endpoint is not implemented yet.
 
 ## Run locally on Windows
 
@@ -10,16 +17,17 @@ Open PowerShell in this project directory. For the first setup:
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 ```
 
 The `.venv` directory holds this project's Python environment and installed
 packages. Git ignores it; recreate it using these commands on another computer.
 
-Start the app:
+For local HTTP development, explicitly disable the HTTPS-only cookie:
 
 ```powershell
-.\.venv\Scripts\python.exe -m flask --app app run
+$env:WORDGAME_COOKIE_SECURE = "false"
+.\.venv\Scripts\python.exe -m flask --app startup:create_app run
 ```
 
 Keep that terminal open and visit <http://127.0.0.1:5000/api/health> in a browser.
@@ -36,32 +44,71 @@ port 5001 in the browser URL and check command.
 
 ## Run tests
 
-With the project dependencies installed, run this command from the project
-directory using its Python environment:
+With the development dependencies installed, run these commands from the project
+directory to execute all tests and report line and branch coverage:
 
 ```powershell
-python -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m coverage run -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m coverage report
 ```
 
-On Windows, activate `.venv` first or replace `python` with
-`.\.venv\Scripts\python.exe`.
+The local coverage configuration requires 100% coverage for `app`, `startup`,
+`api`, `application`, and `infrastructure`, with no project-specific exclusions.
+If Python reports `No module named 'coverage'`, install `requirements-dev.txt`
+using the setup command above.
 
-The tests use Python's built-in `unittest` framework, so no additional testing
-package is needed. The health endpoint test uses Flask's test client to check
-the HTTP status, JSON content type, and response data without starting a server.
-It does not exercise Gunicorn, Docker, or network connections.
+Tests use Python's built-in `unittest` and `unittest.mock`:
 
-CI can run the same command after installing `requirements.txt`. A failed test
-returns a nonzero exit code, allowing CI to mark the run as failed.
+- `tests/unit` tests application and HTTP behavior with supplied mocks, without
+  creating SQLite databases.
+- `tests/integration` uses real temporary SQLite databases to test persistence,
+  rollback, restart, and concurrency.
+- `tests/test_health.py` tests the health endpoint with an injected mock.
 
-## How the app works
+To run either group separately:
 
-In `app.py`, `Flask(__name__)` creates the application. The line
-`@app.get("/api/health")` connects GET requests at that path to `health()`.
-The function returns a Python dictionary, which Flask converts into JSON.
-There are no HTML templates needed for this endpoint.
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests/unit -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests/integration -v
+```
 
-This follows Flask's [minimal application and JSON response documentation](https://flask.palletsprojects.com/en/stable/quickstart/).
+The [CI workflow](.github/workflows/ci.yml) runs on pull requests to `main`.
+It installs `requirements.txt`, runs all tests with `unittest`, and builds the
+Docker image if tests pass. It does not currently measure or enforce coverage.
+
+## Application structure
+
+- `api/create_game_handler.py` contains the `CreateGameHttpHandler` class.
+  `api/games_blueprint.py` registers it with the games Blueprint.
+- `application/create_game.py` handles session reuse, game creation, and the
+  first-seat assignment.
+- `application/game_storage.py` and `application/creation_dependencies.py`
+  define the storage, clock, and identifier-generator contracts.
+- `infrastructure/` provides SQLite storage and the system implementations of
+  those contracts. Storage saves the session, game, and seat in one transaction.
+- `startup.py` constructs the dependencies and supplies them to the Flask
+  application factory in `app.py`.
+
+The application service receives its dependencies through its constructor;
+it does not select a database implementation.
+
+## Configuration and data
+
+| Setting | Default / purpose |
+| --- | --- |
+| `WORDGAME_DATABASE` | `instance/wordgame.sqlite3` locally; `/data/wordgame.sqlite3` in Docker. |
+| `WORDGAME_COOKIE_SECURE` | `true`; only `true` or `false` is accepted. Use `false` solely for local HTTP. |
+| `WORDGAME_PUBLIC_ORIGIN` | Optional public origin such as `https://wordgame.example`, without a trailing slash or path. Set this behind an HTTPS reverse proxy so browser Origin checks use the external URL. |
+
+The [security design](WORDGAME-DESIGN.md#security-design) explains session tokens,
+origin checks, response caching, and cookie settings. Sessions currently have a
+fixed 90-day lifetime. Continued access after expiry and record cleanup remain
+[open questions](OPEN-QUESTIONS.md#session-expiry-and-continued-access-to-games).
+
+Startup initializes schema version 1 and rejects unsupported versions. This
+implementation expects a new database; archived prototype databases are not
+supported migration inputs. Preserve existing data and plan an explicit
+migration before changing the accepted schema.
 
 ## Run locally with Docker
 
@@ -71,50 +118,42 @@ Build the image from the project directory:
 docker build -t wordgame:local .
 ```
 
-Create a local data directory, then start a container with a bind mount:
+Create a local data directory, then start a container. The bind mount keeps
+database files in `data` on your computer. The cookie setting allows local HTTP:
 
 ```powershell
 New-Item -ItemType Directory -Force .\data | Out-Null
-docker run --rm --name wordgame-local -p 127.0.0.1:8000:8000 --mount "type=bind,source=$($PWD.Path)\data,target=/data" wordgame:local
+docker run --rm --name wordgame-local -p 127.0.0.1:8000:8000 -e WORDGAME_COOKIE_SECURE=false --mount "type=bind,source=$($PWD.Path)\data,target=/data" wordgame:local
 ```
 
 Visit <http://127.0.0.1:8000/api/health>. The expected response is
 `{"status":"ok"}`.
 
 Stop the container with Ctrl+C in its terminal. Docker removes the stopped
-container but keeps the image and any files in `data`. These local commands
-use the image's default `appuser`. VPS deployment instead selects the named
-host service account `wordgame`, which owns the data directory. See
-[deployment/README.md](deployment/README.md) for server preparation.
-
-The image sets `WORDGAME_DATABASE=/data/wordgame.sqlite3` for future storage
-work. The current health-only app does not use that setting or create a database.
-
-Gunicorn's optional management socket is currently disabled in the extracted
-deployment configuration. This remains an unresolved choice; see
-[OPEN-QUESTIONS.md](OPEN-QUESTIONS.md) before treating it as permanent.
+container but keeps the image and files in `data`. Startup initializes or
+reopens `/data/wordgame.sqlite3`.
 
 After changing application code or the Dockerfile, rebuild the image and
 recreate the container to use the changes.
 
-Gunicorn uses its threaded worker with two threads. The original single
-synchronous worker was restarted by Gunicorn's watchdog when a test connection
-sent no request data for 45 seconds. With the threaded worker, the same test
-left the health endpoint responsive and produced no worker timeout or restart.
-This verifies the reproduced idle-connection case; it is not a load test.
+## Deployment
 
-## Deployment status
+The release workflow deploys merges to `main`. Local instructions above do not
+deploy anything to the VPS.
 
-The existing release workflow deploys merges to `main`. This branch prepares a
-persistent bind mount and selects the VPS's named `wordgame` service account;
-it keeps the application at its existing health endpoint.
+For the VPS account, directory ownership, and persistent storage setup, see
+[deployment/README.md](deployment/README.md). Deployment connects as `debian`,
+runs the container as the `wordgame` service account, and mounts
+`/srv/wordgame/data` at `/data`. The production Compose configuration supplies
+the public HTTPS origin and retains secure cookies.
 
-Deployment continues to connect as `debian`. Before merging, prepare
-`/srv/wordgame` owned by `debian` and `/srv/wordgame/data` owned by the
-`wordgame` service account, as described in
-[deployment/README.md](deployment/README.md). The workflow uploads and runs its
-deployment files from `/srv/wordgame`; Compose mounts its `data` subdirectory
-at `/data` inside the container. Deployment refuses to proceed if the service
-account or data directory is missing. This branch makes no VPS changes itself.
+Before deploying the create-game endpoint, verify it with the actual
+Gunicorn/Caddy configuration and persistent mount, and confirm database backup
+and restore procedures. Local test results alone do not establish production
+readiness.
 
-See `WORDGAME-DESIGN.md` for the remaining game milestones.
+Gunicorn's optional management socket is currently disabled; the decision is
+recorded in [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md#gunicorn-administration-interface).
+
+See [WORDGAME-DESIGN.md](WORDGAME-DESIGN.md) for the design and remaining game
+milestones.
