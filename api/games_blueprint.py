@@ -1,7 +1,8 @@
 """Games Blueprint registering a dedicated HTTP handler class."""
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, request
 
+from api.errors import error_response
 from application.create_game import CreateGameService
 from application.join_game import JoinGameService
 from api.create_game_handler import CreateGameHttpHandler
@@ -18,7 +19,7 @@ def create_games_blueprint(create_game_service: CreateGameService,
         supplied_origin = request.headers.get("Origin")
         expected_origin = public_origin or request.host_url.rstrip("/")
         if supplied_origin is not None and supplied_origin != expected_origin:
-            return jsonify(error="cross_origin_request"), 403
+            return error_response("SC-001", "Request origin is not allowed.", 403)
 
     @games_blueprint.after_request
     def prevent_private_response_caching(response):

@@ -3,6 +3,7 @@
 from flask import current_app, jsonify, request
 from flask.views import MethodView
 
+from api.errors import error_response
 from api.session_cookie import set_new_session_cookie
 from application.create_game import CreateGameService
 from application.game_storage import StorageError, StorageUnavailable
@@ -18,13 +19,14 @@ class CreateGameHttpHandler(MethodView):
         try:
             creation_result = self.create_game_service.execute(session_token)
         except StorageUnavailable:
-            busy_response = jsonify(error="storage_busy")
-            busy_response.status_code = 503
+            busy_response = error_response(
+                "ST-001", "Storage is temporarily busy. Please retry shortly.", 503
+            )
             busy_response.headers["Retry-After"] = "1"
             return busy_response
         except StorageError:
             current_app.logger.exception("Game creation failed")
-            return jsonify(error="storage_failure"), 500
+            return error_response("ST-002", "Unable to complete the operation.", 500)
 
         creation_response = jsonify(
             game_id=creation_result.game_id,

@@ -48,21 +48,31 @@ Successful JSON contains only `game_id`, `status` (`ready`), and `seat` (`2`).
 The session credential is carried only in the cookie. Keep both players' cookies
 to retain their identities across requests and application restarts.
 
-Join-handler errors contain `errorCode` and a safe, caller-facing `message`:
+Errors produced by the game handlers and their shared origin check contain
+`errorCode` and a safe, caller-facing `message`, for example:
+
+```json
+{"errorCode":"GI-001","message":"This invitation is unavailable."}
+```
 
 | HTTP status | Error code | Meaning |
 | --- | --- | --- |
 | 400 | `RQ-001` | Invalid JSON, request body, or invite-code format. |
 | 415 | `RQ-002` | Unsupported content type. |
+| 403 | `SC-001` | Request origin is not allowed. |
 | 404 | `GI-001` | Invitation unavailable, including a code already redeemed. |
 | 409 | `GI-002` | This session already has a seat in the game. |
 | 503 | `ST-001` | Storage temporarily busy; `Retry-After: 1` asks the caller to retry. |
 | 500 | `ST-002` | Storage failure; technical details are logged rather than returned. |
 
-Prefixes identify request (`RQ`), game invitation (`GI`), and storage (`ST`)
-errors. Codes are stable identifiers; clients should use them and the HTTP
-status rather than interpreting message text. Shared origin-check and creation
-errors still use the previous `error` field in this increment.
+Prefixes identify request (`RQ`), security (`SC`), game invitation (`GI`), and
+storage (`ST`) errors. Numbers increase within each category, and assigned codes
+keep their meaning. Clients should use the code and HTTP status rather than
+interpreting message text. The same storage codes and messages apply to creation
+and joining; the origin check applies to both endpoints. Existing creation and
+origin-check errors now use this shape instead of the previous `error` field,
+while retaining their HTTP statuses. Framework responses for unmatched routes
+and unsupported methods retain Flask's default format.
 
 Repeating a successful join returns `404` even for the successful caller,
 because the invite was deleted. If the first response carrying a new session

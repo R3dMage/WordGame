@@ -82,7 +82,9 @@ class CreateGameApiTests(unittest.TestCase):
         creation_response = self.api_client.post("/api/games")
 
         self.assertEqual(creation_response.status_code, 503)
-        self.assertEqual(creation_response.get_json(), {"error": "storage_busy"})
+        self.assertEqual(creation_response.get_json(), {
+            "errorCode": "ST-001", "message": "Storage is temporarily busy. Please retry shortly.",
+        })
         self.assertEqual(creation_response.headers["Retry-After"], "1")
         self.assertEqual(creation_response.headers["Cache-Control"], "no-store")
         self.assertNotIn("Set-Cookie", creation_response.headers)
@@ -94,10 +96,13 @@ class CreateGameApiTests(unittest.TestCase):
             creation_response = self.api_client.post("/api/games")
 
         self.assertEqual(creation_response.status_code, 500)
-        self.assertEqual(creation_response.get_json(), {"error": "storage_failure"})
+        self.assertEqual(creation_response.get_json(), {
+            "errorCode": "ST-002", "message": "Unable to complete the operation.",
+        })
         self.assertEqual(creation_response.headers["Cache-Control"], "no-store")
         self.assertNotIn("Set-Cookie", creation_response.headers)
         self.assertIn("Game creation failed", captured_logs.output[0])
+        self.assertNotIn("private database details", creation_response.get_data(as_text=True))
 
     def test_cross_origin_request_is_rejected_before_service_call(self):
         creation_response = self.api_client.post(
@@ -105,7 +110,9 @@ class CreateGameApiTests(unittest.TestCase):
         )
 
         self.assertEqual(creation_response.status_code, 403)
-        self.assertEqual(creation_response.get_json(), {"error": "cross_origin_request"})
+        self.assertEqual(creation_response.get_json(), {
+            "errorCode": "SC-001", "message": "Request origin is not allowed.",
+        })
         self.assertEqual(creation_response.headers["Cache-Control"], "no-store")
         self.assertNotIn("Set-Cookie", creation_response.headers)
         self.create_game_service_mock.execute.assert_not_called()

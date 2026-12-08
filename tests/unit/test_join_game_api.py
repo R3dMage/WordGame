@@ -146,10 +146,8 @@ class JoinGameApiTests(unittest.TestCase):
             "/api/games/join", json={"invite_code": "invite"}, headers={"Origin": "https://other.example"}
         )
 
-        self.assertEqual(response.status_code, 403)
-        self.assertEqual(response.get_json(), {"error": "cross_origin_request"})
-        self.assertEqual(response.headers["Cache-Control"], "no-store")
-        self.assertNotIn("Set-Cookie", response.headers)
+        self.assert_json_error(response, 403, "SC-001")
+        self.assertEqual(response.get_json()["message"], "Request origin is not allowed.")
         self.join_game_service_mock.execute.assert_not_called()
 
     def test_get_cannot_redeem_an_invite(self):
