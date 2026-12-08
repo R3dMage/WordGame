@@ -4,8 +4,10 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 import sqlite3
 
-from application.game_models import GameCreation, Session
-from application.game_storage import GameStorage, StorageError, StorageUnavailable
+from application.game_models import GameCreation, GameJoin, Session
+from application.game_storage import (
+    AlreadyInGame, GameStorage, InviteUnavailable, StorageError, StorageUnavailable,
+)
 
 
 class UnsupportedSchemaError(RuntimeError):
@@ -89,6 +91,43 @@ class SqliteGameStorage(GameStorage):
                 "INSERT INTO game_invites (invite_hash, game_id) VALUES (?, ?)",
                 (creation.invite_hash, creation.game_id),
             )
+
+    def redeem_invite(self, game_join: GameJoin) -> str:
+        with self._connection() as database:
+            database.execute("BEGIN IMMEDIATE")
+            invite_row = database.execute(
+                """
+                SELECT game_invites.game_id FROM game_invites
+                JOIN games ON games.id = game_invites.game_id
+                WHERE invite_hash = ? AND games.status = 'waiting'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM game_seats
+                      WHERE game_seats.game_id = games.id AND seat = 2
+                  )
+                """,
+                (game_join.invite_hash,),
+            ).fetchone()
+            if invite_row is None:
+                raise InviteUnavailable()
+            game_id = invite_row["game_id"]
+            membership = database.execute(
+                "SELECT 1 FROM game_seats WHERE game_id = ? AND session_hash = ?",
+                (game_id, game_join.session_hash),
+            ).fetchone()
+            if membership is not None:
+                raise AlreadyInGame()
+            if game_join.new_session is not None:
+                database.execute(
+                    "INSERT INTO sessions (token_hash, expires_at) VALUES (?, ?)",
+                    (game_join.new_session.token_hash, game_join.new_session.expires_at),
+                )
+            database.execute(
+                "INSERT INTO game_seats (game_id, seat, session_hash) VALUES (?, 2, ?)",
+                (game_id, game_join.session_hash),
+            )
+            database.execute("UPDATE games SET status = 'ready' WHERE id = ?", (game_id,))
+            database.execute("DELETE FROM game_invites WHERE invite_hash = ?", (game_join.invite_hash,))
+        return game_id
 
     @contextmanager
     def _connection(self):

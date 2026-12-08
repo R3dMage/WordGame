@@ -3,10 +3,13 @@
 from flask import Blueprint, jsonify, request
 
 from application.create_game import CreateGameService
+from application.join_game import JoinGameService
 from api.create_game_handler import CreateGameHttpHandler
+from api.join_game_handler import JoinGameHttpHandler
 
 
 def create_games_blueprint(create_game_service: CreateGameService,
+                           join_game_service: JoinGameService,
                            secure_cookies: bool, public_origin: str | None) -> Blueprint:
     games_blueprint = Blueprint("games", __name__)
 
@@ -28,4 +31,10 @@ def create_games_blueprint(create_game_service: CreateGameService,
         secure_cookies=secure_cookies,
     )
     games_blueprint.add_url_rule("/api/games", view_func=create_game_view)
+    join_game_view = JoinGameHttpHandler.as_view(
+        "join_game",
+        join_game_service=join_game_service,
+        secure_cookies=secure_cookies,
+    )
+    games_blueprint.add_url_rule("/api/games/join", view_func=join_game_view)
     return games_blueprint

@@ -3,6 +3,7 @@
 from flask import current_app, jsonify, request
 from flask.views import MethodView
 
+from api.session_cookie import set_new_session_cookie
 from application.create_game import CreateGameService
 from application.game_storage import StorageError, StorageUnavailable
 
@@ -33,13 +34,8 @@ class CreateGameHttpHandler(MethodView):
         )
         creation_response.status_code = 201
         creation_response.headers["Location"] = f"/api/games/{creation_result.game_id}"
-        if creation_result.new_session_token is not None:
-            creation_response.set_cookie(
-                "wordgame_session", creation_result.new_session_token,
-                max_age=creation_result.session_max_age,
-                secure=self.secure_cookies,
-                httponly=True,
-                samesite="Lax",
-                path="/",
-            )
+        set_new_session_cookie(
+            creation_response, creation_result.new_session_token,
+            creation_result.session_max_age, self.secure_cookies,
+        )
         return creation_response

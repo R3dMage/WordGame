@@ -6,6 +6,7 @@ from app import create_app
 from application.create_game import CreateGameService
 from application.game_models import CreateGameResult
 from application.game_storage import StorageError, StorageUnavailable
+from application.join_game import JoinGameService
 
 
 class CreateGameApiTests(unittest.TestCase):
@@ -15,7 +16,8 @@ class CreateGameApiTests(unittest.TestCase):
             "created-game", "waiting", 1, "new-session-token", 3600,
             invite_code="private-invite-code",
         )
-        self.app = create_app(self.create_game_service_mock)
+        self.join_game_service_mock = Mock(spec_set=JoinGameService)
+        self.app = create_app(self.create_game_service_mock, self.join_game_service_mock)
         self.app.config["TESTING"] = True
         self.api_client = self.app.test_client()
 
@@ -47,7 +49,7 @@ class CreateGameApiTests(unittest.TestCase):
         self.assertEqual(session_cookie["max-age"], "3600")
 
     def test_local_http_can_explicitly_disable_secure_cookie(self):
-        local_app = create_app(self.create_game_service_mock, secure_cookies=False)
+        local_app = create_app(self.create_game_service_mock, self.join_game_service_mock, secure_cookies=False)
         local_api_client = local_app.test_client()
 
         creation_response = local_api_client.post("/api/games")
@@ -130,7 +132,7 @@ class CreateGameApiTests(unittest.TestCase):
 
     def test_configured_public_origin_supports_https_termination_at_proxy(self):
         public_app = create_app(
-            self.create_game_service_mock, public_origin="https://wordgame.example"
+            self.create_game_service_mock, self.join_game_service_mock, public_origin="https://wordgame.example"
         )
         public_api_client = public_app.test_client()
 

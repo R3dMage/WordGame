@@ -1,4 +1,4 @@
-"""Data exchanged between the creation operation and its dependencies."""
+"""Data exchanged between game operations and their dependencies."""
 
 from dataclasses import dataclass
 
@@ -27,3 +27,19 @@ class CreateGameResult:
     new_session_token: str | None
     session_max_age: int
     invite_code: str
+
+
+@dataclass(frozen=True)
+class GameJoin:
+    invite_hash: str
+    session_hash: str
+    new_session: Session | None
+
+
+@dataclass(frozen=True)
+class JoinGameResult:
+    game_id: str
+    status: str
+    seat: int
+    new_session_token: str | None
+    session_max_age: int
