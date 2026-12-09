@@ -34,7 +34,7 @@ class JoinGameServiceTests(unittest.TestCase):
         self.assertEqual(join_result.game_id, "invited-game")
         self.assertEqual(join_result.status, "ready")
         self.assertEqual(join_result.seat, 2)
-        self.assertEqual(join_result.new_session_token, "joining-session-token")
+        self.assertEqual(join_result.session_token, "joining-session-token")
         self.assertEqual(join_result.session_max_age, 3600)
         self.identifier_generator_mock.new_game_id.assert_not_called()
         self.identifier_generator_mock.new_invite_code.assert_not_called()
@@ -49,7 +49,7 @@ class JoinGameServiceTests(unittest.TestCase):
         self.game_storage_mock.redeem_invite.assert_called_once_with(GameJoin(
             hashlib.sha256(b"private-invite").hexdigest(), session_hash, None,
         ))
-        self.assertIsNone(join_result.new_session_token)
+        self.assertIsNone(join_result.session_token)
         self.identifier_generator_mock.new_session_token.assert_not_called()
 
     def test_lookup_failure_prevents_redemption(self):

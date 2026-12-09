@@ -7,7 +7,7 @@ from flask.views import MethodView
 from werkzeug.exceptions import BadRequest
 
 from api.errors import error_response
-from api.session_cookie import set_new_session_cookie
+from api.session_cookie import set_cookie_on_response
 from application.game_storage import (
     AlreadyInGame, InviteUnavailable, StorageError, StorageUnavailable,
 )
@@ -52,8 +52,8 @@ class JoinGameHttpHandler(MethodView):
         join_response = jsonify(
             game_id=join_result.game_id, status=join_result.status, seat=join_result.seat
         )
-        set_new_session_cookie(
-            join_response, join_result.new_session_token,
+        set_cookie_on_response(
+            join_response, join_result.session_token,
             join_result.session_max_age, self.secure_cookies,
         )
         return join_response

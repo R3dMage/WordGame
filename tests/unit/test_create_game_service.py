@@ -38,7 +38,7 @@ class CreateGameServiceTests(unittest.TestCase):
         self.assertEqual(creation_result.game_id, "new-game-id")
         self.assertEqual(creation_result.status, "waiting")
         self.assertEqual(creation_result.seat, 1)
-        self.assertEqual(creation_result.new_session_token, "new-session-token")
+        self.assertEqual(creation_result.session_token, "new-session-token")
         self.assertEqual(creation_result.session_max_age, 3600)
         self.assertEqual(creation_result.invite_code, "new-invite-code")
         self.identifier_generator_mock.new_invite_code.assert_called_once_with()
@@ -55,7 +55,7 @@ class CreateGameServiceTests(unittest.TestCase):
 
         creation_result = self.create_game_service.execute("existing-token")
 
-        self.assertIsNone(creation_result.new_session_token)
+        self.assertIsNone(creation_result.session_token)
         self.assertEqual(creation_result.invite_code, "new-invite-code")
         self.identifier_generator_mock.new_invite_code.assert_called_once_with()
         self.game_storage_mock.find_session.assert_called_once_with(existing_hash)
@@ -68,7 +68,7 @@ class CreateGameServiceTests(unittest.TestCase):
 
         creation_result = self.create_game_service.execute("expired-token")
 
-        self.assertEqual(creation_result.new_session_token, "new-session-token")
+        self.assertEqual(creation_result.session_token, "new-session-token")
         self.game_storage_mock.find_session.assert_called_once_with(expired_hash)
 
     def test_session_expiring_now_is_replaced(self):
@@ -77,7 +77,7 @@ class CreateGameServiceTests(unittest.TestCase):
 
         creation_result = self.create_game_service.execute("expired-token")
 
-        self.assertEqual(creation_result.new_session_token, "new-session-token")
+        self.assertEqual(creation_result.session_token, "new-session-token")
         self.game_storage_mock.find_session.assert_called_once_with(expired_hash)
 
     def test_unknown_session_is_replaced_after_lookup(self):
@@ -85,19 +85,19 @@ class CreateGameServiceTests(unittest.TestCase):
 
         creation_result = self.create_game_service.execute("unknown-token")
 
-        self.assertEqual(creation_result.new_session_token, "new-session-token")
+        self.assertEqual(creation_result.session_token, "new-session-token")
         self.game_storage_mock.find_session.assert_called_once_with(unknown_hash)
 
     def test_empty_cookie_starts_a_session_without_lookup(self):
         creation_result = self.create_game_service.execute("")
 
-        self.assertEqual(creation_result.new_session_token, "new-session-token")
+        self.assertEqual(creation_result.session_token, "new-session-token")
         self.game_storage_mock.find_session.assert_not_called()
 
     def test_oversized_cookie_starts_a_session_without_lookup(self):
         creation_result = self.create_game_service.execute("x" * 129)
 
-        self.assertEqual(creation_result.new_session_token, "new-session-token")
+        self.assertEqual(creation_result.session_token, "new-session-token")
         self.game_storage_mock.find_session.assert_not_called()
 
     def test_session_lookup_failure_does_not_attempt_a_write(self):
@@ -122,7 +122,7 @@ class CreateGameServiceTests(unittest.TestCase):
         creation_result = default_service.execute(None)
 
         saved_creation = self.game_storage_mock.save_creation.call_args.args[0]
-        expected_hash = hashlib.sha256(creation_result.new_session_token.encode()).hexdigest()
+        expected_hash = hashlib.sha256(creation_result.session_token.encode()).hexdigest()
         self.assertEqual(creation_result.session_max_age, 90 * 24 * 60 * 60)
         self.assertEqual(saved_creation.session_hash, expected_hash)
         self.assertEqual(saved_creation.new_session.expires_at, 1_700_000_000 + 90 * 24 * 60 * 60)

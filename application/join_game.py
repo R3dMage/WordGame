@@ -33,6 +33,6 @@ class JoinGameService:
             game_id=game_id,
             status="ready",
             seat=2,
-            new_session_token=session_identity.new_session_token,
+            session_token=session_identity.session_token,
             session_max_age=session_identity.session_max_age,
         )

@@ -1,23 +1,14 @@
 """Recognize a browser session or prepare a replacement without saving it."""
 
-from dataclasses import dataclass
 import hashlib
 
 from application.creation_dependencies import Clock, IdentifierGenerator
-from application.game_models import Session
+from application.game_models import Session, SessionIdentity
 from application.game_storage import GameStorage
 
 
 DEFAULT_SESSION_LIFETIME_SECONDS = 90 * 24 * 60 * 60
 MAX_SESSION_TOKEN_LENGTH = 128
-
-
-@dataclass(frozen=True)
-class SessionIdentity:
-    session_hash: str
-    new_session: Session | None
-    new_session_token: str | None
-    session_max_age: int
 
 
 class SessionIdentityResolver:

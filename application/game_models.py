@@ -10,6 +10,14 @@ class Session:
 
 
 @dataclass(frozen=True)
+class SessionIdentity:
+    session_hash: str
+    new_session: Session | None
+    session_token: str | None
+    session_max_age: int
+
+
+@dataclass(frozen=True)
 class GameCreation:
     game_id: str
     status: str
@@ -24,7 +32,7 @@ class CreateGameResult:
     game_id: str
     status: str
     seat: int
-    new_session_token: str | None
+    session_token: str | None
     session_max_age: int
     invite_code: str
 
@@ -41,5 +49,5 @@ class JoinGameResult:
     game_id: str
     status: str
     seat: int
-    new_session_token: str | None
+    session_token: str | None
     session_max_age: int

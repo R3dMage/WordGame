@@ -39,7 +39,7 @@ class CreateGameService:
             game_id=creation.game_id,
             status=creation.status,
             seat=creation.seat,
-            new_session_token=session_identity.new_session_token,
+            session_token=session_identity.session_token,
             session_max_age=session_identity.session_max_age,
             invite_code=invite_code,
         )
