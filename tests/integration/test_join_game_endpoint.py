@@ -98,18 +98,18 @@ class JoinGameEndpointTests(unittest.TestCase):
                 self.assertIsNone(self.joining_client.get_cookie("wordgame_session"))
                 self.assertEqual(self.database_snapshot(), before_join)
 
-    def test_redeemed_invite_cannot_be_reused_by_winner_or_a_third_browser(self):
+    def test_redeemed_invite_cannot_be_reused_by_joining_player_or_a_third_browser(self):
         self.assertEqual(self.join_game(self.joining_client).status_code, 200)
         third_client = self.app.test_client()
         before_retries = self.database_snapshot()
 
-        winner_response = self.join_game(self.joining_client)
+        repeat_join_response = self.join_game(self.joining_client)
         third_response = self.join_game(third_client)
 
-        self.assertEqual(winner_response.status_code, 404)
+        self.assertEqual(repeat_join_response.status_code, 404)
         self.assertEqual(third_response.status_code, 404)
-        self.assertEqual(winner_response.get_json(), third_response.get_json())
-        self.assertNotIn("Set-Cookie", winner_response.headers)
+        self.assertEqual(repeat_join_response.get_json(), third_response.get_json())
+        self.assertNotIn("Set-Cookie", repeat_join_response.headers)
         self.assertNotIn("Set-Cookie", third_response.headers)
         self.assertEqual(self.database_snapshot(), before_retries)
 
