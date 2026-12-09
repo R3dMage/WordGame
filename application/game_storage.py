@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 
-from application.game_models import GameCreation, Session
+from application.game_models import GameCreation, GameJoin, Session
 
 
 class StorageError(Exception):
@@ -11,6 +11,14 @@ class StorageError(Exception):
 
 class StorageUnavailable(StorageError):
     """Storage is temporarily busy; callers may retry the complete operation."""
+
+
+class InviteUnavailable(Exception):
+    """The invitation does not identify a waiting game with an available seat."""
+
+
+class AlreadyInGame(Exception):
+    """The caller already occupies a seat in the invited game."""
 
 
 class GameStorage(ABC):
@@ -25,4 +33,17 @@ class GameStorage(ABC):
         Failure must leave all previously stored data unchanged. Implementations
         raise StorageUnavailable for contention, or StorageError otherwise.
         Raw session credentials and invite codes must never be persisted.
+        """
+
+    @abstractmethod
+    def redeem_invite(self, game_join: GameJoin) -> str:
+        """Return the joined game ID after committing all join changes together.
+
+        Check invite availability and membership inside the write transaction.
+        Success saves the optional new session, assigns seat two in a waiting
+        game, marks that game ready, and deletes its outstanding invite.
+        Raise InviteUnavailable for an unknown/used invite or unavailable game,
+        or AlreadyInGame for existing membership. These expected rejections and
+        any storage failure must leave all previously stored data unchanged.
+        Raise StorageUnavailable for contention, or StorageError otherwise.
         """

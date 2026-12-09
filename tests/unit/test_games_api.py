@@ -6,6 +6,7 @@ from app import create_app
 from application.create_game import CreateGameService
 from application.game_models import CreateGameResult
 from application.game_storage import StorageError, StorageUnavailable
+from application.join_game import JoinGameService
 
 
 class CreateGameApiTests(unittest.TestCase):
@@ -15,7 +16,8 @@ class CreateGameApiTests(unittest.TestCase):
             "created-game", "waiting", 1, "new-session-token", 3600,
             invite_code="private-invite-code",
         )
-        self.app = create_app(self.create_game_service_mock)
+        self.join_game_service_mock = Mock(spec_set=JoinGameService)
+        self.app = create_app(self.create_game_service_mock, self.join_game_service_mock)
         self.app.config["TESTING"] = True
         self.api_client = self.app.test_client()
 
@@ -47,7 +49,7 @@ class CreateGameApiTests(unittest.TestCase):
         self.assertEqual(session_cookie["max-age"], "3600")
 
     def test_local_http_can_explicitly_disable_secure_cookie(self):
-        local_app = create_app(self.create_game_service_mock, secure_cookies=False)
+        local_app = create_app(self.create_game_service_mock, self.join_game_service_mock, secure_cookies=False)
         local_api_client = local_app.test_client()
 
         creation_response = local_api_client.post("/api/games")
@@ -80,7 +82,9 @@ class CreateGameApiTests(unittest.TestCase):
         creation_response = self.api_client.post("/api/games")
 
         self.assertEqual(creation_response.status_code, 503)
-        self.assertEqual(creation_response.get_json(), {"error": "storage_busy"})
+        self.assertEqual(creation_response.get_json(), {
+            "errorCode": "ST-001", "message": "Storage is temporarily busy. Please retry shortly.",
+        })
         self.assertEqual(creation_response.headers["Retry-After"], "1")
         self.assertEqual(creation_response.headers["Cache-Control"], "no-store")
         self.assertNotIn("Set-Cookie", creation_response.headers)
@@ -92,10 +96,13 @@ class CreateGameApiTests(unittest.TestCase):
             creation_response = self.api_client.post("/api/games")
 
         self.assertEqual(creation_response.status_code, 500)
-        self.assertEqual(creation_response.get_json(), {"error": "storage_failure"})
+        self.assertEqual(creation_response.get_json(), {
+            "errorCode": "ST-002", "message": "Unable to complete the operation.",
+        })
         self.assertEqual(creation_response.headers["Cache-Control"], "no-store")
         self.assertNotIn("Set-Cookie", creation_response.headers)
         self.assertIn("Game creation failed", captured_logs.output[0])
+        self.assertNotIn("private database details", creation_response.get_data(as_text=True))
 
     def test_cross_origin_request_is_rejected_before_service_call(self):
         creation_response = self.api_client.post(
@@ -103,7 +110,9 @@ class CreateGameApiTests(unittest.TestCase):
         )
 
         self.assertEqual(creation_response.status_code, 403)
-        self.assertEqual(creation_response.get_json(), {"error": "cross_origin_request"})
+        self.assertEqual(creation_response.get_json(), {
+            "errorCode": "SC-001", "message": "Request origin is not allowed.",
+        })
         self.assertEqual(creation_response.headers["Cache-Control"], "no-store")
         self.assertNotIn("Set-Cookie", creation_response.headers)
         self.create_game_service_mock.execute.assert_not_called()
@@ -130,7 +139,7 @@ class CreateGameApiTests(unittest.TestCase):
 
     def test_configured_public_origin_supports_https_termination_at_proxy(self):
         public_app = create_app(
-            self.create_game_service_mock, public_origin="https://wordgame.example"
+            self.create_game_service_mock, self.join_game_service_mock, public_origin="https://wordgame.example"
         )
         public_api_client = public_app.test_client()
 

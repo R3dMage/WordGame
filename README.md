@@ -6,8 +6,9 @@ A Flask API for an asynchronous word game. Currently implemented:
 | --- | --- |
 | `GET /api/health` | Return HTTP 200 and `{"status":"ok"}`. |
 | `POST /api/games` | Create a waiting game and assign seat one to the caller's session. Create a session if needed, or reuse an unexpired session. Return HTTP 201 with `game_id`, `status`, `seat`, and a private `invite_code`. |
+| `POST /api/games/join` | Redeem an invite, assign seat two to the caller's session, and mark the game ready. Return HTTP 200 with `game_id`, `status`, and `seat`. |
 
-Joining, invite redemption, and reading a game are not implemented yet.
+Reading a game is not implemented yet.
 The creation response includes a `Location` header for the future game resource;
 its GET endpoint is not implemented yet.
 
@@ -18,6 +19,67 @@ invitation, with at most one invitation per game. Invites have no automatic
 expiry in this increment. Keep the code from the creation response: recovery
 and replacement are not implemented. If the response is lost after creation,
 creating another game leaves the first game stored and unused.
+
+## Join a game
+
+Send the code from the creation response in a JSON request body:
+
+```http
+POST /api/games/join
+Content-Type: application/json
+
+{"invite_code":"<code from creation>"}
+```
+
+Only `application/json` is accepted; media-type parameters such as
+`charset=utf-8` are allowed. The entire request body can be up to 8192 bytes
+(8 KiB). The body must be an object with an `invite_code` string containing
+1-128 ASCII letters, digits, underscores, or hyphens. Codes are case-sensitive
+and are not trimmed or otherwise normalized. Additional JSON fields are ignored.
+
+Joining reuses an unexpired browser session or creates one on success. The
+transaction saves any new session, assigns seat two, marks the game ready, and
+deletes the outstanding invite together. The creator cannot take a second seat;
+a rejected self-join leaves the invite usable by a friend. Failed joins leave
+the stored data and browser cookie unchanged. Two competing callers cannot both
+redeem the same invite.
+
+Successful JSON contains only `game_id`, `status` (`ready`), and `seat` (`2`).
+The session credential is carried only in the cookie. Keep both players' cookies
+to retain their identities across requests and application restarts.
+
+Errors produced by the game handlers and their shared origin check contain
+`errorCode` and a safe, caller-facing `message`, for example:
+
+```json
+{"errorCode":"GI-001","message":"This invitation is unavailable."}
+```
+
+| HTTP status | Error code | Meaning |
+| --- | --- | --- |
+| 400 | `RQ-001` | Invalid JSON, request body, or invite-code format. |
+| 415 | `RQ-002` | Unsupported content type. |
+| 413 | `RQ-003` | Join request body exceeds 8192 bytes. |
+| 403 | `SC-001` | Request origin is not allowed. |
+| 404 | `GI-001` | Invitation unavailable, including a code already redeemed. |
+| 409 | `GI-002` | This session already has a seat in the game. |
+| 503 | `ST-001` | Storage temporarily busy; `Retry-After: 1` asks the caller to retry. |
+| 500 | `ST-002` | Storage failure; technical details are logged rather than returned. |
+
+Prefixes identify request (`RQ`), security (`SC`), game invitation (`GI`), and
+storage (`ST`) errors. Numbers increase within each category, and assigned codes
+keep their meaning. Clients should use the code and HTTP status rather than
+interpreting message text. The same storage codes and messages apply to creation
+and joining; the origin check applies to both endpoints. Existing creation and
+origin-check errors now use this shape instead of the previous `error` field,
+while retaining their HTTP statuses. Framework responses for unmatched routes
+and unsupported methods retain Flask's default format.
+
+Repeating a successful join returns `404` even for the successful caller,
+because the invite was deleted. If the first response carrying a new session
+cookie is lost, resubmitting the code cannot recover that identity. Recovery and
+repeat-success responses are not implemented. Existing session-expiry and
+browser-origin policy questions remain unresolved; see `OPEN-QUESTIONS.md`.
 
 ## Run locally on Windows
 
@@ -86,14 +148,17 @@ Docker image if tests pass. It does not currently measure or enforce coverage.
 
 ## Application structure
 
-- `api/create_game_handler.py` contains the `CreateGameHttpHandler` class.
-  `api/games_blueprint.py` registers it with the games Blueprint.
-- `application/create_game.py` handles session reuse, game creation, and the
-  first-seat assignment, and invite generation and hashing.
+- `api/create_game_handler.py` and `api/join_game_handler.py` contain the HTTP
+  handlers registered by `api/games_blueprint.py`. `api/session_cookie.py`
+  applies their shared cookie settings.
+- `application/create_game.py` handles game creation, first-seat assignment,
+  and invite generation and hashing. `application/join_game.py` coordinates
+  invite redemption. `application/session_identity.py` recognizes or prepares
+  a browser session without saving it; each game operation controls persistence.
 - `application/game_storage.py` and `application/creation_dependencies.py`
   define the storage, clock, and identifier-generator contracts.
 - `infrastructure/` provides SQLite storage and the system implementations of
-  those contracts. Storage saves the session, game, seat, and invite in one transaction.
+  those contracts. Creation and invite redemption each use one transaction.
 - `startup.py` constructs the dependencies and supplies them to the Flask
   application factory in `app.py`.
 
