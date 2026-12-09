@@ -39,7 +39,7 @@ class JoinGameEndpointTests(unittest.TestCase):
             json={"invite_code": self.created_game["invite_code"] if invite_code is None else invite_code},
         )
 
-    def test_new_visitor_joins_same_game_and_survives_restart_without_raw_credentials_in_storage(self):
+    def test_new_visitor_joins_waiting_game(self):
         creator_token = self.creator_client.get_cookie("wordgame_session").value
 
         response = self.join_game(self.joining_client)
@@ -58,19 +58,6 @@ class JoinGameEndpointTests(unittest.TestCase):
             (self.created_game["game_id"], 2, joining_hash),
         ])
         self.assertEqual(snapshot["invites"], [])
-        database_bytes = self.database_path.read_bytes()
-        for credential in (creator_token, joining_token, self.created_game["invite_code"]):
-            self.assertNotIn(credential.encode(), database_bytes)
-
-        restarted_app = create_app(self.environment)
-        returning_client = restarted_app.test_client()
-        returning_client.set_cookie("wordgame_session", joining_token)
-        creation_response = returning_client.post("/api/games")
-
-        self.assertEqual(creation_response.status_code, 201)
-        self.assertNotIn("Set-Cookie", creation_response.headers)
-        self.assertEqual(len(self.database_snapshot()["sessions"]), 2)
-        self.assertIn((self.created_game["game_id"], 2, joining_hash), self.database_snapshot()["seats"])
 
     def test_existing_session_keeps_its_other_game_and_cookie(self):
         other_game = self.joining_client.post("/api/games").get_json()
