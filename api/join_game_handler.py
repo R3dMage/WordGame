@@ -4,7 +4,7 @@ import re
 
 from flask import current_app, jsonify, request
 from flask.views import MethodView
-from werkzeug.exceptions import BadRequest
+from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 
 from api.errors import error_response
 from api.session_cookie import set_cookie_on_response
@@ -12,6 +12,9 @@ from application.game_storage import (
     AlreadyInGame, InviteUnavailable, StorageError, StorageUnavailable,
 )
 from application.join_game import JoinGameService
+
+
+JOIN_REQUEST_MAX_BYTES = 8 * 1024
 
 
 class JoinGameHttpHandler(MethodView):
@@ -22,8 +25,16 @@ class JoinGameHttpHandler(MethodView):
     def post(self):
         if request.mimetype != "application/json":
             return error_response("RQ-002", "Content-Type must be application/json.", 415)
+        # Read at most one extra byte so bodies sent without a length can be checked, too.
+        request.max_content_length = JOIN_REQUEST_MAX_BYTES + 1
         try:
+            if len(request.get_data()) > JOIN_REQUEST_MAX_BYTES:
+                raise RequestEntityTooLarge()
             request_body = request.get_json()
+        except RequestEntityTooLarge:
+            return error_response(
+                "RQ-003", f"Request body must be at most {JOIN_REQUEST_MAX_BYTES} bytes.", 413
+            )
         except BadRequest:
             return error_response("RQ-001", "Provide a valid JSON object with an invite_code.", 400)
         invite_code = request_body.get("invite_code") if isinstance(request_body, dict) else None

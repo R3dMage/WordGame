@@ -32,10 +32,10 @@ Content-Type: application/json
 ```
 
 Only `application/json` is accepted; media-type parameters such as
-`charset=utf-8` are allowed. The body must be an object with an `invite_code`
-string containing 1-128 ASCII letters, digits, underscores, or hyphens. Codes
-are case-sensitive and are not trimmed or otherwise normalized. Additional
-JSON fields are ignored.
+`charset=utf-8` are allowed. The entire request body can be up to 8192 bytes
+(8 KiB). The body must be an object with an `invite_code` string containing
+1-128 ASCII letters, digits, underscores, or hyphens. Codes are case-sensitive
+and are not trimmed or otherwise normalized. Additional JSON fields are ignored.
 
 Joining reuses an unexpired browser session or creates one on success. The
 transaction saves any new session, assigns seat two, marks the game ready, and
@@ -59,6 +59,7 @@ Errors produced by the game handlers and their shared origin check contain
 | --- | --- | --- |
 | 400 | `RQ-001` | Invalid JSON, request body, or invite-code format. |
 | 415 | `RQ-002` | Unsupported content type. |
+| 413 | `RQ-003` | Join request body exceeds 8192 bytes. |
 | 403 | `SC-001` | Request origin is not allowed. |
 | 404 | `GI-001` | Invitation unavailable, including a code already redeemed. |
 | 409 | `GI-002` | This session already has a seat in the game. |

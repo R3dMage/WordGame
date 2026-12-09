@@ -91,6 +91,34 @@ class JoinGameApiTests(unittest.TestCase):
                 self.assert_json_error(response, 415, "RQ-002")
         self.join_game_service_mock.execute.assert_not_called()
 
+    def test_join_request_body_limit_accepts_8192_bytes_and_rejects_more(self):
+        json_body = b'{"invite_code":"invite"}'
+        body_at_limit = json_body.ljust(8192)
+
+        oversized_response = self.joining_client.post(
+            "/api/games/join", data=body_at_limit + b" ", content_type="application/json"
+        )
+
+        self.assert_json_error(oversized_response, 413, "RQ-003")
+        self.join_game_service_mock.execute.assert_not_called()
+
+        accepted_response = self.joining_client.post(
+            "/api/games/join", data=body_at_limit, content_type="application/json"
+        )
+
+        self.assertEqual(accepted_response.status_code, 200)
+        self.join_game_service_mock.execute.assert_called_once_with("invite", None)
+
+    def test_join_request_body_limit_also_applies_without_content_length(self):
+        response = self.joining_client.post(
+            "/api/games/join",
+            json={"invite_code": "invite", "extra": "a" * 8192},
+            environ_overrides={"CONTENT_LENGTH": "", "wsgi.input_terminated": True},
+        )
+
+        self.assert_json_error(response, 413, "RQ-003")
+        self.join_game_service_mock.execute.assert_not_called()
+
     def test_malformed_json_returns_json_error_without_calling_service(self):
         for body in ("", "{", '{"invite_code":'):
             with self.subTest(body=body):
