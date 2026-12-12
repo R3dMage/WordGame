@@ -5,3 +5,5 @@ __pycache__/
 .vscode
 data/
 /.coverage
+/instance/wordgame.sqlite3
+/instance/wordgame.sqlite3-*
