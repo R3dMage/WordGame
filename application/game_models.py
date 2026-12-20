@@ -10,6 +10,13 @@ class Session:
 
 
 @dataclass(frozen=True)
+class SessionRejection:
+    """An internal recognition failure, containing no session credential."""
+
+    reason: str
+
+
+@dataclass(frozen=True)
 class SessionIdentity:
     session_hash: str
     new_session: Session | None
@@ -51,3 +58,21 @@ class JoinGameResult:
     seat: int
     session_token: str | None
     session_max_age: int
+
+
+@dataclass(frozen=True)
+class GameLookupResult:
+    """A stored game and the caller's seat, if the caller has one."""
+
+    game_id: str
+    status: str
+    seat: int | None
+
+
+@dataclass(frozen=True)
+class GetGameResult:
+    """Game information for a caller whose membership has been established."""
+
+    game_id: str
+    status: str
+    seat: int

@@ -4,7 +4,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 import sqlite3
 
-from application.game_models import GameCreation, GameJoin, Session
+from application.game_models import GameCreation, GameJoin, GameLookupResult, Session
 from application.game_storage import (
     AlreadyInGame, GameStorage, InviteUnavailable, StorageError, StorageUnavailable,
 )
@@ -70,6 +70,22 @@ class SqliteGameStorage(GameStorage):
         if session_row is None:
             return None
         return Session(session_row["token_hash"], session_row["expires_at"])
+
+    def find_game_for_session(self, game_id: str, session_hash: str) -> GameLookupResult | None:
+        with self._connection() as database:
+            game_row = database.execute(
+                """
+                SELECT games.id, games.status, game_seats.seat
+                FROM games
+                LEFT JOIN game_seats
+                    ON game_seats.game_id = games.id AND game_seats.session_hash = ?
+                WHERE games.id = ?
+                """,
+                (session_hash, game_id),
+            ).fetchone()
+        if game_row is None:
+            return None
+        return GameLookupResult(game_row["id"], game_row["status"], game_row["seat"])
 
     def save_creation(self, creation: GameCreation) -> None:
         with self._connection() as database:

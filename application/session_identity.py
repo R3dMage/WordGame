@@ -1,41 +1,37 @@
-"""Recognize a browser session or prepare a replacement without saving it."""
+"""Reuse a recognized browser session or prepare a replacement without saving it."""
 
 import hashlib
 
 from application.creation_dependencies import Clock, IdentifierGenerator
 from application.game_models import Session, SessionIdentity
-from application.game_storage import GameStorage
+from application.session_lookup import SessionLookup
 
 
 DEFAULT_SESSION_LIFETIME_SECONDS = 90 * 24 * 60 * 60
-MAX_SESSION_TOKEN_LENGTH = 128
 
 
 class SessionIdentityResolver:
     def __init__(
         self,
-        game_storage: GameStorage,
+        session_lookup: SessionLookup,
         clock: Clock,
         identifier_generator: IdentifierGenerator,
         session_lifetime_seconds: int = DEFAULT_SESSION_LIFETIME_SECONDS,
     ):
         if session_lifetime_seconds <= 0:
             raise ValueError("session_lifetime_seconds must be positive")
-        self.game_storage = game_storage
+        self.session_lookup = session_lookup
         self.clock = clock
         self.identifier_generator = identifier_generator
         self.session_lifetime_seconds = session_lifetime_seconds
 
     def resolve(self, session_token: str | None) -> SessionIdentity:
         now = self.clock.now()
-        stored_session = None
-        if session_token and len(session_token) <= MAX_SESSION_TOKEN_LENGTH:
-            supplied_hash = hashlib.sha256(session_token.encode("utf-8")).hexdigest()
-            stored_session = self.game_storage.find_session(supplied_hash)
+        session_result = self.session_lookup.get_session(session_token, now)
 
-        if stored_session is not None and stored_session.expires_at > now:
+        if isinstance(session_result, Session):
             return SessionIdentity(
-                stored_session.token_hash, None, None, self.session_lifetime_seconds
+                session_result.token_hash, None, None, self.session_lifetime_seconds
             )
 
         new_session_token = self.identifier_generator.new_session_token()

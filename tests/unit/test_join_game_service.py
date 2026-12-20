@@ -6,6 +6,7 @@ from application.creation_dependencies import Clock, IdentifierGenerator
 from application.game_models import GameJoin, Session
 from application.game_storage import AlreadyInGame, GameStorage, InviteUnavailable, StorageError
 from application.join_game import JoinGameService
+from application.session_lookup import SessionLookup
 
 
 class JoinGameServiceTests(unittest.TestCase):
@@ -19,6 +20,7 @@ class JoinGameServiceTests(unittest.TestCase):
         self.identifier_generator_mock.new_session_token.return_value = "joining-session-token"
         self.join_game_service = JoinGameService(
             self.game_storage_mock, self.clock_mock, self.identifier_generator_mock,
+            SessionLookup(self.game_storage_mock),
             session_lifetime_seconds=3600,
         )
 
