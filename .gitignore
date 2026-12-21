@@ -4,6 +4,9 @@ __pycache__/
 .env
 .vscode
 data/
+/.coverage
+/instance/wordgame.sqlite3
+/instance/wordgame.sqlite3-*
 
 # Local Codex environment configuration
 /.codex/environments/environment.toml
