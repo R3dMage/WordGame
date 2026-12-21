@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 
-from application.game_models import GameCreation, GameJoin, Session
+from application.game_models import GameCreation, GameJoin, GameLookupResult, Session
 
 
 class StorageError(Exception):
@@ -25,6 +25,15 @@ class GameStorage(ABC):
     @abstractmethod
     def find_session(self, token_hash: str) -> Session | None:
         """Return a stored session or None; the application decides expiration."""
+
+    @abstractmethod
+    def find_game_for_session(self, game_id: str, session_hash: str) -> GameLookupResult | None:
+        """Read the game and caller's seat together, without changing stored data.
+
+        Return None for a missing game, or a result with seat=None when the game
+        exists but the caller has no seat. The application decides access.
+        Raise StorageUnavailable for contention, or StorageError otherwise.
+        """
 
     @abstractmethod
     def save_creation(self, creation: GameCreation) -> None:

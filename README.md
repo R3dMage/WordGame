@@ -1,7 +1,7 @@
 # Wordgame
 
-A Flask API for an asynchronous word game. Players can create a game and invite
-a second player to join.
+A Flask API for an asynchronous word game. Players can create a game, invite
+a second player to join, and return to read the game's status and their seat.
 
 ## Run locally on Windows
 

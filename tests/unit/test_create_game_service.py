@@ -6,12 +6,14 @@ from application.create_game import CreateGameService
 from application.creation_dependencies import Clock, IdentifierGenerator
 from application.game_models import GameCreation, Session
 from application.game_storage import GameStorage, StorageError
+from application.session_lookup import SessionLookup
 
 
 class CreateGameServiceTests(unittest.TestCase):
     def setUp(self):
         self.game_storage_mock = Mock(spec_set=GameStorage)
         self.game_storage_mock.find_session.return_value = None
+        self.session_lookup = SessionLookup(self.game_storage_mock)
         self.clock_mock = Mock(spec_set=Clock)
         self.clock_mock.now.return_value = 1_700_000_000
         self.identifier_generator_mock = Mock(spec_set=IdentifierGenerator)
@@ -22,6 +24,7 @@ class CreateGameServiceTests(unittest.TestCase):
             self.game_storage_mock,
             clock=self.clock_mock,
             identifier_generator=self.identifier_generator_mock,
+            session_lookup=self.session_lookup,
             session_lifetime_seconds=3600,
         )
 
@@ -116,7 +119,7 @@ class CreateGameServiceTests(unittest.TestCase):
 
     def test_default_session_lifetime_is_ninety_days(self):
         default_service = CreateGameService(
-            self.game_storage_mock, self.clock_mock, self.identifier_generator_mock
+            self.game_storage_mock, self.clock_mock, self.identifier_generator_mock, self.session_lookup
         )
 
         creation_result = default_service.execute(None)
@@ -131,6 +134,7 @@ class CreateGameServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "session_lifetime_seconds must be positive"):
             CreateGameService(
                 self.game_storage_mock, self.clock_mock, self.identifier_generator_mock,
+                self.session_lookup,
                 session_lifetime_seconds=0,
             )
 
@@ -138,6 +142,7 @@ class CreateGameServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "session_lifetime_seconds must be positive"):
             CreateGameService(
                 self.game_storage_mock, self.clock_mock, self.identifier_generator_mock,
+                self.session_lookup,
                 session_lifetime_seconds=-1,
             )
 

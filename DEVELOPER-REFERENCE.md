@@ -9,10 +9,9 @@ See the [README](README.md) for local setup and Docker commands.
 | `GET /api/health` | Return HTTP 200 and `{"status":"ok"}`. |
 | `POST /api/games` | Create a waiting game and assign seat one to the caller's session. Create a session if needed, or reuse an unexpired session. Return HTTP 201 with `game_id`, `status`, `seat`, and a private `invite_code`. |
 | `POST /api/games/join` | Redeem an invite, assign seat two to the caller's session, and mark the game ready. Return HTTP 200 with `game_id`, `status`, and `seat`. |
+| `GET /api/games/<game_id>` | For an unexpired session with a seat in the game, return HTTP 200 with `game_id`, `status`, and the caller's `seat`. |
 
-Reading a game is not implemented yet.
-The creation response includes a `Location` header for the future game resource;
-its GET endpoint is not implemented yet.
+The creation response includes a `Location` header for reading the created game.
 
 Every created game receives an independent invite code, including when the
 caller reuses a session. The response returns the original code; SQLite stores
@@ -64,24 +63,63 @@ Errors produced by the game handlers and their shared origin check contain
 | 413 | `RQ-003` | Join request body exceeds 8192 bytes. |
 | 403 | `SC-001` | Request origin is not allowed. |
 | 404 | `GI-001` | Invitation unavailable, including a code already redeemed. |
+| 404 | `GA-001` | Game unavailable: missing, invalid, unknown, or expired session; missing game; or no seat for this session. |
 | 409 | `GI-002` | This session already has a seat in the game. |
 | 503 | `ST-001` | Storage temporarily busy; `Retry-After: 1` asks the caller to retry. |
 | 500 | `ST-002` | Storage failure; technical details are logged rather than returned. |
 
-Prefixes identify request (`RQ`), security (`SC`), game invitation (`GI`), and
-storage (`ST`) errors. Numbers increase within each category, and assigned codes
-keep their meaning. Clients should use the code and HTTP status rather than
-interpreting message text. The same storage codes and messages apply to creation
-and joining; the origin check applies to both endpoints. Existing creation and
-origin-check errors now use this shape instead of the previous `error` field,
-while retaining their HTTP statuses. Framework responses for unmatched routes
-and unsupported methods retain Flask's default format.
+Prefixes identify request (`RQ`), security (`SC`), game invitation (`GI`), game
+access (`GA`), and storage (`ST`) errors. Numbers increase within each category,
+and assigned codes keep their meaning. Clients should use the code and HTTP
+status rather than interpreting message text. The same storage codes and messages
+apply to creation, joining, and retrieval; the origin check applies to all three
+endpoints. Existing creation and origin-check errors now use this shape instead
+of the previous `error` field, while retaining their HTTP statuses. Framework
+responses for unmatched routes and unsupported methods retain Flask's default
+format.
 
 Repeating a successful join returns `404` even for the successful caller,
 because the invite was deleted. If the first response carrying a new session
 cookie is lost, resubmitting the code cannot recover that identity. Recovery and
 repeat-success responses are not implemented. Existing session-expiry and
 browser-origin policy questions remain unresolved; see `OPEN-QUESTIONS.md`.
+
+## Read a game
+
+Send a GET request to the creation response's `Location`, using the same browser
+or client's saved `wordgame_session` cookie. A joining player uses the game ID
+returned by the join response:
+
+```http
+GET /api/games/<game_id>
+Cookie: wordgame_session=<saved session token>
+```
+
+Successful JSON contains exactly these fields, for example before a friend joins:
+
+```json
+{"game_id":"<game_id>","status":"waiting","seat":1}
+```
+
+After joining, both players see `status: "ready"`; each sees their own seat
+(`1` for the creator, `2` for the joining player). Session credentials and invite
+codes are not returned. Game IDs identify games but do not grant access to them.
+
+Session and membership failures, including a missing game, return HTTP 404 with
+the same JSON:
+
+```json
+{"errorCode":"GA-001","message":"This game is unavailable."}
+```
+
+The internal rejection reason is logged without the session token. Unexpected
+storage failures use the existing exception logging approach and return the
+generic `ST-002` error; busy storage returns `ST-001` with `Retry-After: 1`.
+
+Retrieval does not change stored data or set, replace, or renew the session
+cookie. It sends `Cache-Control: no-store`, including on handler errors and
+origin rejections. An expired session cannot read its games; session renewal
+and recovery remain unresolved as described in `OPEN-QUESTIONS.md`.
 
 ## Test and coverage reference
 
@@ -119,13 +157,18 @@ Docker image if tests pass. It does not currently measure or enforce coverage.
 
 ## Application structure
 
-- `api/create_game_handler.py` and `api/join_game_handler.py` contain the HTTP
-  handlers registered by `api/games_blueprint.py`. `api/session_cookie.py`
-  applies their shared cookie settings.
+- `api/create_game_handler.py`, `api/join_game_handler.py`, and
+  `api/get_game_handler.py` contain the HTTP handlers registered by
+  `api/games_blueprint.py`. `api/session_cookie.py` applies the cookie settings
+  for creation and joining; retrieval does not set a cookie.
 - `application/create_game.py` handles game creation, first-seat assignment,
   and invite generation and hashing. `application/join_game.py` coordinates
-  invite redemption. `application/session_identity.py` recognizes or prepares
-  a browser session without saving it; each game operation controls persistence.
+  invite redemption. `application/get_game.py` checks session validity and game
+  membership before returning the caller's game information.
+- `application/session_lookup.py` recognizes existing sessions and reports
+  internal rejection reasons. It is injected into the retrieval service and
+  `SessionIdentityResolver` in `application/session_identity.py`, which reuses
+  existing sessions or prepares replacements for creation and joining.
 - `application/game_storage.py` and `application/creation_dependencies.py`
   define the storage, clock, and identifier-generator contracts.
 - `infrastructure/` provides SQLite storage and the system implementations of

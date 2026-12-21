@@ -6,6 +6,7 @@ from application.creation_dependencies import Clock, IdentifierGenerator
 from application.game_models import CreateGameResult, GameCreation
 from application.game_storage import GameStorage
 from application.session_identity import DEFAULT_SESSION_LIFETIME_SECONDS, SessionIdentityResolver
+from application.session_lookup import SessionLookup
 
 
 class CreateGameService:
@@ -14,12 +15,13 @@ class CreateGameService:
         game_storage: GameStorage,
         clock: Clock,
         identifier_generator: IdentifierGenerator,
+        session_lookup: SessionLookup,
         session_lifetime_seconds: int = DEFAULT_SESSION_LIFETIME_SECONDS,
     ):
         self.game_storage = game_storage
         self.identifier_generator = identifier_generator
         self.session_resolver = SessionIdentityResolver(
-            game_storage, clock, identifier_generator, session_lifetime_seconds
+            session_lookup, clock, identifier_generator, session_lifetime_seconds
         )
 
     def execute(self, session_token: str | None) -> CreateGameResult:
