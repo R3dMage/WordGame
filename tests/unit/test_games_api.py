@@ -6,6 +6,7 @@ from app import create_app
 from application.create_game import CreateGameService
 from application.game_models import CreateGameResult
 from application.game_storage import StorageError, StorageUnavailable
+from application.get_game import GetGameService
 from application.join_game import JoinGameService
 
 
@@ -17,7 +18,10 @@ class CreateGameApiTests(unittest.TestCase):
             invite_code="private-invite-code",
         )
         self.join_game_service_mock = Mock(spec_set=JoinGameService)
-        self.app = create_app(self.create_game_service_mock, self.join_game_service_mock)
+        self.get_game_service_mock = Mock(spec_set=GetGameService)
+        self.app = create_app(
+            self.create_game_service_mock, self.join_game_service_mock, self.get_game_service_mock,
+        )
         self.app.config["TESTING"] = True
         self.api_client = self.app.test_client()
 
@@ -33,6 +37,7 @@ class CreateGameApiTests(unittest.TestCase):
         self.assertEqual(creation_response.headers["Location"], "/api/games/created-game")
         self.assertEqual(creation_response.headers["Cache-Control"], "no-store")
         self.create_game_service_mock.execute.assert_called_once_with(None)
+        self.get_game_service_mock.execute.assert_not_called()
 
     def test_new_session_cookie_is_secure_by_default(self):
         creation_response = self.api_client.post("/api/games", base_url="https://localhost")
@@ -49,7 +54,10 @@ class CreateGameApiTests(unittest.TestCase):
         self.assertEqual(session_cookie["max-age"], "3600")
 
     def test_local_http_can_explicitly_disable_secure_cookie(self):
-        local_app = create_app(self.create_game_service_mock, self.join_game_service_mock, secure_cookies=False)
+        local_app = create_app(
+            self.create_game_service_mock, self.join_game_service_mock, self.get_game_service_mock,
+            secure_cookies=False,
+        )
         local_api_client = local_app.test_client()
 
         creation_response = local_api_client.post("/api/games")
@@ -139,7 +147,8 @@ class CreateGameApiTests(unittest.TestCase):
 
     def test_configured_public_origin_supports_https_termination_at_proxy(self):
         public_app = create_app(
-            self.create_game_service_mock, self.join_game_service_mock, public_origin="https://wordgame.example"
+            self.create_game_service_mock, self.join_game_service_mock, self.get_game_service_mock,
+            public_origin="https://wordgame.example",
         )
         public_api_client = public_app.test_client()
 

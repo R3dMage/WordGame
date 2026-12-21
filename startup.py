@@ -7,6 +7,7 @@ from flask import Flask
 
 from app import create_app as create_http_app
 from application.create_game import CreateGameService
+from application.get_game import GetGameService
 from application.join_game import JoinGameService
 from application.session_lookup import SessionLookup
 from infrastructure.sqlite_game_storage import SqliteGameStorage
@@ -29,9 +30,11 @@ def create_app(environment: Mapping[str, str] = os.environ) -> Flask:
     join_game_service = JoinGameService(
         game_storage, SystemClock(), SystemIdentifierGenerator(), session_lookup
     )
+    get_game_service = GetGameService(game_storage, session_lookup, SystemClock())
     return create_http_app(
         create_game_service,
         join_game_service,
+        get_game_service,
         secure_cookies=secure_setting == "true",
         public_origin=environment.get("WORDGAME_PUBLIC_ORIGIN"),
     )

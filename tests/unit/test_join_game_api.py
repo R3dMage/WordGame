@@ -7,6 +7,7 @@ from app import create_app
 from application.create_game import CreateGameService
 from application.game_models import JoinGameResult
 from application.game_storage import AlreadyInGame, InviteUnavailable, StorageError, StorageUnavailable
+from application.get_game import GameUnavailable, GetGameService
 from application.join_game import JoinGameService
 
 
@@ -17,7 +18,10 @@ class JoinGameApiTests(unittest.TestCase):
         self.join_game_service_mock.execute.return_value = JoinGameResult(
             "invited-game", "ready", 2, "joining-session-token", 3600
         )
-        self.app = create_app(self.create_game_service_mock, self.join_game_service_mock)
+        self.get_game_service_mock = Mock(spec_set=GetGameService)
+        self.app = create_app(
+            self.create_game_service_mock, self.join_game_service_mock, self.get_game_service_mock,
+        )
         self.app.config["TESTING"] = True
         self.joining_client = self.app.test_client()
 
@@ -39,6 +43,7 @@ class JoinGameApiTests(unittest.TestCase):
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.join_game_service_mock.execute.assert_called_once_with("AbC_123-x", None)
         self.create_game_service_mock.execute.assert_not_called()
+        self.get_game_service_mock.execute.assert_not_called()
         response_cookies = SimpleCookie()
         response_cookies.load(response.headers["Set-Cookie"])
         session_cookie = response_cookies["wordgame_session"]
@@ -61,7 +66,10 @@ class JoinGameApiTests(unittest.TestCase):
         self.join_game_service_mock.execute.assert_called_once_with("invite", "existing-token")
 
     def test_local_http_can_disable_secure_cookie(self):
-        local_app = create_app(self.create_game_service_mock, self.join_game_service_mock, secure_cookies=False)
+        local_app = create_app(
+            self.create_game_service_mock, self.join_game_service_mock, self.get_game_service_mock,
+            secure_cookies=False,
+        )
 
         response = local_app.test_client().post("/api/games/join", json={"invite_code": "invite"})
 
@@ -179,7 +187,10 @@ class JoinGameApiTests(unittest.TestCase):
         self.join_game_service_mock.execute.assert_not_called()
 
     def test_get_cannot_redeem_an_invite(self):
-        response = self.joining_client.get("/api/games/join")
+        self.get_game_service_mock.execute.side_effect = GameUnavailable("missing_session")
 
-        self.assertEqual(response.status_code, 405)
+        with self.assertLogs(self.app.logger, level="WARNING"):
+            response = self.joining_client.get("/api/games/join")
+
+        self.assert_json_error(response, 404, "GA-001")
         self.join_game_service_mock.execute.assert_not_called()

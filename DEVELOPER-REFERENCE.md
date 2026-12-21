@@ -1,0 +1,227 @@
+# Wordgame developer reference
+
+See the [README](README.md) for local setup and Docker commands.
+
+## API endpoints
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /api/health` | Return HTTP 200 and `{"status":"ok"}`. |
+| `POST /api/games` | Create a waiting game and assign seat one to the caller's session. Create a session if needed, or reuse an unexpired session. Return HTTP 201 with `game_id`, `status`, `seat`, and a private `invite_code`. |
+| `POST /api/games/join` | Redeem an invite, assign seat two to the caller's session, and mark the game ready. Return HTTP 200 with `game_id`, `status`, and `seat`. |
+| `GET /api/games/<game_id>` | For an unexpired session with a seat in the game, return HTTP 200 with `game_id`, `status`, and the caller's `seat`. |
+
+The creation response includes a `Location` header for reading the created game.
+
+Every created game receives an independent invite code, including when the
+caller reuses a session. The response returns the original code; SQLite stores
+only its SHA-256 hash in `game_invites`. Each row represents an outstanding
+invitation, with at most one invitation per game. Invites have no automatic
+expiry in this increment. Keep the code from the creation response: recovery
+and replacement are not implemented. If the response is lost after creation,
+creating another game leaves the first game stored and unused.
+
+## Join a game
+
+Send the code from the creation response in a JSON request body:
+
+```http
+POST /api/games/join
+Content-Type: application/json
+
+{"invite_code":"<code from creation>"}
+```
+
+Only `application/json` is accepted; media-type parameters such as
+`charset=utf-8` are allowed. The entire request body can be up to 8192 bytes
+(8 KiB). The body must be an object with an `invite_code` string containing
+1-128 ASCII letters, digits, underscores, or hyphens. Codes are case-sensitive
+and are not trimmed or otherwise normalized. Additional JSON fields are ignored.
+
+Joining reuses an unexpired browser session or creates one on success. The
+transaction saves any new session, assigns seat two, marks the game ready, and
+deletes the outstanding invite together. The creator cannot take a second seat;
+a rejected self-join leaves the invite usable by a friend. Failed joins leave
+the stored data and browser cookie unchanged. Two competing callers cannot both
+redeem the same invite.
+
+Successful JSON contains only `game_id`, `status` (`ready`), and `seat` (`2`).
+The session credential is carried only in the cookie. Keep both players' cookies
+to retain their identities across requests and application restarts.
+
+Errors produced by the game handlers and their shared origin check contain
+`errorCode` and a safe, caller-facing `message`, for example:
+
+```json
+{"errorCode":"GI-001","message":"This invitation is unavailable."}
+```
+
+| HTTP status | Error code | Meaning |
+| --- | --- | --- |
+| 400 | `RQ-001` | Invalid JSON, request body, or invite-code format. |
+| 415 | `RQ-002` | Unsupported content type. |
+| 413 | `RQ-003` | Join request body exceeds 8192 bytes. |
+| 403 | `SC-001` | Request origin is not allowed. |
+| 404 | `GI-001` | Invitation unavailable, including a code already redeemed. |
+| 404 | `GA-001` | Game unavailable: missing, invalid, unknown, or expired session; missing game; or no seat for this session. |
+| 409 | `GI-002` | This session already has a seat in the game. |
+| 503 | `ST-001` | Storage temporarily busy; `Retry-After: 1` asks the caller to retry. |
+| 500 | `ST-002` | Storage failure; technical details are logged rather than returned. |
+
+Prefixes identify request (`RQ`), security (`SC`), game invitation (`GI`), game
+access (`GA`), and storage (`ST`) errors. Numbers increase within each category,
+and assigned codes keep their meaning. Clients should use the code and HTTP
+status rather than interpreting message text. The same storage codes and messages
+apply to creation, joining, and retrieval; the origin check applies to all three
+endpoints. Existing creation and origin-check errors now use this shape instead
+of the previous `error` field, while retaining their HTTP statuses. Framework
+responses for unmatched routes and unsupported methods retain Flask's default
+format.
+
+Repeating a successful join returns `404` even for the successful caller,
+because the invite was deleted. If the first response carrying a new session
+cookie is lost, resubmitting the code cannot recover that identity. Recovery and
+repeat-success responses are not implemented. Existing session-expiry and
+browser-origin policy questions remain unresolved; see `OPEN-QUESTIONS.md`.
+
+## Read a game
+
+Send a GET request to the creation response's `Location`, using the same browser
+or client's saved `wordgame_session` cookie. A joining player uses the game ID
+returned by the join response:
+
+```http
+GET /api/games/<game_id>
+Cookie: wordgame_session=<saved session token>
+```
+
+Successful JSON contains exactly these fields, for example before a friend joins:
+
+```json
+{"game_id":"<game_id>","status":"waiting","seat":1}
+```
+
+After joining, both players see `status: "ready"`; each sees their own seat
+(`1` for the creator, `2` for the joining player). Session credentials and invite
+codes are not returned. Game IDs identify games but do not grant access to them.
+
+Session and membership failures, including a missing game, return HTTP 404 with
+the same JSON:
+
+```json
+{"errorCode":"GA-001","message":"This game is unavailable."}
+```
+
+The internal rejection reason is logged without the session token. Unexpected
+storage failures use the existing exception logging approach and return the
+generic `ST-002` error; busy storage returns `ST-001` with `Retry-After: 1`.
+
+Retrieval does not change stored data or set, replace, or renew the session
+cookie. It sends `Cache-Control: no-store`, including on handler errors and
+origin rejections. An expired session cannot read its games; session renewal
+and recovery remain unresolved as described in `OPEN-QUESTIONS.md`.
+
+## Test and coverage reference
+
+Activate the virtual environment from the repository folder using the
+[Windows setup](README.md#run-locally-on-windows).
+
+```powershell
+python -m coverage run -m unittest discover -s tests -v
+python -m coverage report
+```
+
+The local coverage configuration requires 100% coverage for `app`, `startup`,
+`api`, `application`, and `infrastructure`, with no project-specific exclusions.
+If Python reports `No module named 'coverage'`, install `requirements-dev.txt`
+using the [first-time setup](README.md#first-time-setup).
+
+Tests use Python's built-in `unittest` and `unittest.mock`:
+
+- `tests/unit` tests application and HTTP behavior with supplied mocks, without
+  creating SQLite databases.
+- `tests/integration` uses real temporary SQLite databases to test persistence,
+  rollback, restart, and concurrency.
+- `tests/test_health.py` tests the health endpoint with an injected mock.
+
+To run either group separately:
+
+```powershell
+python -m unittest discover -s tests/unit -v
+python -m unittest discover -s tests/integration -v
+```
+
+The [CI workflow](.github/workflows/ci.yml) runs on pull requests to `main`.
+It installs `requirements.txt`, runs all tests with `unittest`, and builds the
+Docker image if tests pass. It does not currently measure or enforce coverage.
+
+## Application structure
+
+- `api/create_game_handler.py`, `api/join_game_handler.py`, and
+  `api/get_game_handler.py` contain the HTTP handlers registered by
+  `api/games_blueprint.py`. `api/session_cookie.py` applies the cookie settings
+  for creation and joining; retrieval does not set a cookie.
+- `application/create_game.py` handles game creation, first-seat assignment,
+  and invite generation and hashing. `application/join_game.py` coordinates
+  invite redemption. `application/get_game.py` checks session validity and game
+  membership before returning the caller's game information.
+- `application/session_lookup.py` recognizes existing sessions and reports
+  internal rejection reasons. It is injected into the retrieval service and
+  `SessionIdentityResolver` in `application/session_identity.py`, which reuses
+  existing sessions or prepares replacements for creation and joining.
+- `application/game_storage.py` and `application/creation_dependencies.py`
+  define the storage, clock, and identifier-generator contracts.
+- `infrastructure/` provides SQLite storage and the system implementations of
+  those contracts. Creation and invite redemption each use one transaction.
+- `startup.py` constructs the dependencies and supplies them to the Flask
+  application factory in `app.py`.
+
+The application service receives its dependencies through its constructor;
+it does not select a database implementation.
+
+## Configuration and data
+
+| Setting | Default / purpose |
+| --- | --- |
+| `WORDGAME_DATABASE` | `instance/wordgame.sqlite3` locally; `/data/wordgame.sqlite3` in Docker. |
+| `WORDGAME_COOKIE_SECURE` | `true`; only `true` or `false` is accepted. Use `false` solely for local HTTP. |
+| `WORDGAME_PUBLIC_ORIGIN` | Optional public origin such as `https://wordgame.example`, without a trailing slash or path. Set this behind an HTTPS reverse proxy so browser Origin checks use the external URL. |
+
+The [security design](WORDGAME-DESIGN.md#security-design) explains session tokens,
+origin checks, response caching, and cookie settings. Sessions currently have a
+fixed 90-day lifetime. Continued access after expiry and record cleanup remain
+[open questions](OPEN-QUESTIONS.md#session-expiry-and-continued-access-to-games).
+
+Startup creates new databases at schema version 2. Existing version-1 databases
+are upgraded automatically in a transaction: startup adds `game_invites`, retains
+the existing sessions, games, and seats, then records version 2. Existing games
+are retained without invites; the upgrade does not generate or deliver codes for
+them. Further starts leave version-2 databases unchanged. Other schema versions,
+including archived prototype databases, are not supported.
+
+Back up an existing database before deploying the upgrade. The version-1
+application cannot open version-2 databases, so reverting the application also
+requires restoring its matching database backup. To inspect the schema version
+in SQLite, run `PRAGMA user_version;`; after a successful upgrade it returns `2`.
+
+## Deployment
+
+The release workflow deploys merges to `main`. For local development, see the
+[README](README.md#run-locally-on-windows).
+
+For the VPS account, directory ownership, and persistent storage setup, see
+[deployment/README.md](deployment/README.md). Deployment connects as `debian`,
+runs the container as the `wordgame` service account, and mounts
+`/srv/wordgame/data` at `/data`. The production Compose configuration supplies
+the public HTTPS origin and retains secure cookies.
+
+Before deploying the create-game endpoint, verify it with the actual
+Gunicorn/Caddy configuration and persistent mount, and confirm database backup
+and restore procedures. Local test results alone do not establish production
+readiness.
+
+Gunicorn's optional management socket is currently disabled; the decision is
+recorded in [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md#gunicorn-administration-interface).
+
+See [WORDGAME-DESIGN.md](WORDGAME-DESIGN.md) for the design and remaining game
+milestones.
