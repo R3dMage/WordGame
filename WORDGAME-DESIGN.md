@@ -168,14 +168,176 @@ later work, not a change authorized by this note.
 - [MDN cookie attributes](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie)
 - [MDN Cache-Control](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Cache-Control)
 
-## Later wins
+## Next steps
 
-1. **Pass a turn.** Decide who starts. The server checks membership and turn order. Use a game version and a transaction so two submissions for the same turn can advance it only once.
-2. **Play an opening word.** Use standard Scrabble as the starting point for the board, tile distribution, and scoring. Choose the dictionary and document any house rules before implementing this slice. Clients submit tile placements. The server validates them, computes the score, draws replacements, and advances the turn in one transaction. Each player sees their own rack. The bag order stays private.
-3. **Extend play.** Add connected plays and cross-words, then tile exchange and end-of-game rules in subsequent slices.
-4. **Add the web client.** Serve it at the same hostname and have it call `/api/...`. Start with create, join, and return. Add native clients later against the same game API and decide how sign-in and device access should work at that stage.
+This replaces the former "Later wins" list with a proposed backlog. Create,
+join, and read are implemented. The priorities below are a planning proposal;
+session policy, game rules, and implementation scope still need agreement when
+we reach them. No application changes are authorized by this list.
 
-Keep game rules separate from HTTP routes and database operations so the rules can be tested directly. Version SQLite schema changes when the database is introduced. Before keeping games that matter, set up an off-server backup and test restoring it. Revisit PostgreSQL if multiple app servers or sustained write contention become a real constraint.
+### How to use the estimates
+
+Aim for about an hour per sitting. Each row has a concrete stopping point;
+**1-2 hours** means it may take two sittings, not that we should rush it into one.
+Estimates include focused design discussion, implementation, relevant existing
+local automated tests, and review together. They are working ranges, not
+deadlines. Re-estimate after the first few chunks using our actual pace.
+Substantial learning detours, deployment, and new testing infrastructure are
+outside these estimates.
+
+API behavior can be developed using the existing Flask test client and temporary
+SQLite databases before a UI exists. A thin web client comes early here because
+seeing and using the game will make later work easier to evaluate. We do not need
+a draggable board to create a game or pass a turn.
+
+### A. Keep an active player's access working — 3-5 hours
+
+There is currently no separate user record: seats reference the browser session
+hash directly. The session and cookie expire 90 days after creation, and reading
+or creating more games does not renew them. Expiry strands access, rather than
+deleting the games.
+
+For the smallest next increment, consider renewing a still-valid session during
+use while preserving its seats. This helps returning players, but cannot recover
+a lost cookie or a session that has already expired. A stable player identity
+with recoverable sign-in is a separate, larger option; renewal does not solve it.
+The estimates below assume we choose renewal first. If recovery is required now,
+design and estimate that path before implementing A2.
+
+| Chunk | Estimate | Result / stopping point |
+| --- | --- | --- |
+| A1. Agree on access continuity | 1 hour | Decide what active use renews, when renewal happens, the lifetime, and what players should expect after inactivity or cookie loss. Record the decision against the existing [expiry question](OPEN-QUESTIONS.md#session-expiry-and-continued-access-to-games). |
+| A2. Implement stored renewal | 1-2 hours | Renew eligible sessions without replacing ownership. Time-controlled service/storage tests cover the renewal boundary, an already-expired session, and multiple games retaining their seats. |
+| A3. Keep the browser cookie in step | 1-2 hours | Apply the agreed renewal behavior to the relevant API responses. Tests show browser and stored expiry agree, including a game created just before the original expiry. Update the API reference. |
+
+Likely files: `application/session_lookup.py`, `application/session_identity.py`,
+the session models/storage contract, `infrastructure/sqlite_game_storage.py`,
+`api/session_cookie.py`, affected handlers, and their tests. Retrieval currently
+never writes or sets a cookie; changing that behavior needs an explicit decision
+in A1.
+
+### B. Use the existing game API in a small web client — 6-11 hours
+
+Start with ordinary forms and a game status page at the API's hostname. Choose
+the small HTML/CSS/JavaScript structure together; no frontend framework is
+assumed. This client can show waiting/ready status before turns or tiles exist.
+
+| Chunk | Estimate | Result / stopping point |
+| --- | --- | --- |
+| B1. Agree on browser request protection | 1 hour | Resolve the existing missing-Origin/CSRF question for browser writes and its effect on native clients. Record the chosen approach before adding browser actions. |
+| B2. Create a game from a page | 1-2 hours | Add the page structure and create action, plus the agreed request protection. Show the game ID and private invite code; cover the new behavior with local tests. |
+| B3. Join and return to a game | 1-2 hours | Add an invite form and game page using the existing join/read endpoints. Returning to a saved game URL reads the caller's seat and current status. |
+| B4. Explain failures in the client | 1-2 hours | Show useful unavailable-session/game and request-failure messages, with a retry where appropriate. Do not promise recovery we have not built or silently replace the player's identity while reading a game. |
+| B5. List this player's games in the API | 1-2 hours | Add a membership-filtered list so remembering game URLs is unnecessary. Tests prove another session's games are not returned. Agree the response fields before coding. |
+| B6. Show that list on the home page | 1-2 hours | Display links and status for the player's games, including an empty state. Use the same list for terminal games once lifecycle work is available. |
+
+Likely files: new web page/static assets and their Flask registration, the games
+Blueprint, a list-games service/handler and storage query, tests, and the API
+reference. Agree concrete names and boundaries before adding files. Use local
+automated checks already supported by the project; agree any browser automation
+or additional service-based verification separately.
+
+### C. Let games end without deleting their history — 7-13 hours
+
+Keep three concerns distinct: a credential expires, a game ends, and stored
+records may eventually be deleted. Ending a game should leave a readable result
+for an authorized player. Session renewal alone does not guarantee permanent
+access to that history.
+
+Proposed lifecycle to discuss: a waiting game can be joined, cancelled, or expire;
+a two-player game can end by resignation, inactivity, or game rules. Decide
+whether `ready` becomes the playable state or a separate start/active state is
+useful. Record why and when a game ended. Do not choose arbitrary timeout values
+as implementation defaults.
+
+| Chunk | Estimate | Result / stopping point |
+| --- | --- | --- |
+| C1. Agree on states and deadlines | 1 hour | Write allowed transitions, who can trigger them, waiting/inactivity limits, and what counts as activity. Decide what an existing waiting/ready game means under the new policy. Reading a page should not automatically keep an abandoned game alive. |
+| C2. Persist lifecycle information | 1-2 hours | Version the SQLite schema for the agreed states, timestamps, and end reason. Migration tests preserve existing games, seats, and invites under the agreed legacy-data policy. |
+| C3. Expire waiting games and their invites | 1-2 hours | Enforce the waiting deadline on join and relevant reads/listing. Tests cover just before/at the deadline and a join competing with expiry; a late invite cannot revive the game. |
+| C4. Cancel an unjoined game | 1-2 hours | Add the creator's cancellation action. Its transaction prevents a competing join from both succeeding and leaves the ended game readable. |
+| C5. Resign from a two-player game | 1-2 hours | Add a member-only resignation action and record the agreed outcome. Ended games reject subsequent state-changing game actions. |
+| C6. End inactive two-player games | 1-2 hours | Enforce the agreed inactivity deadline using the injected clock. Tests show that a late action cannot revive an ended game and a page read does not extend its life. |
+| C7. Show lifecycle and end actions in the UI | 1-2 hours | Display the reason a game ended, expose cancel/resign where allowed, and keep ended games accessible from the game list. |
+
+Likely files: game models, lifecycle rules/application services, storage contract
+and SQLite migration/transactions, handlers, web assets, and corresponding tests.
+Keep the transition rules independent of HTTP and SQL.
+
+For a small first implementation, consider checking deadlines when games are
+accessed instead of introducing a background service. The deadline still blocks
+late actions, but an untouched database row may not be marked ended until it is
+accessed. If games must be marked ended while nobody is using the app, include a
+scheduled process and estimate its operation separately. Logical expiry does not
+reclaim database space; retention/cleanup is later work below.
+
+### D. Take turns and pass — 4-7 hours
+
+The client only needs to display whose turn it is and provide a Pass button.
+This is a turn-management milestone, not yet a complete playable word game.
+
+| Chunk | Estimate | Result / stopping point |
+| --- | --- | --- |
+| D1. Establish turn state | 1-2 hours | Agree who starts and how joining starts play. Persist the current seat and game version, migrate existing games, and decide the consecutive-pass ending rule. |
+| D2. Implement an atomic pass | 1-2 hours | Check membership, playable state, deadline, expected version, and turn order in one transaction. Advance once, update meaningful activity, and implement the agreed pass-ending behavior. Tests include duplicate/competing submissions and terminal games. |
+| D3. Expose pass and turn information | 1-2 hours | Add the pass endpoint and extend game reads. Local API tests show both seats observing the new turn and a stale submission receiving a useful conflict response. Document how clients refresh after a conflict. |
+| D4. Add the Pass button | 1 hour | Show the current turn and update the page after passing. Handle stale state by reading the game again; the server remains responsible for enforcing all rules. |
+
+Likely files: turn rules/service, game models and versioned SQLite storage,
+pass handler and read responses, web assets, and tests. Reuse the lifecycle
+boundaries established in C rather than building a second way to end games.
+
+### E. Play an opening word — 12-24 hours
+
+This is several features, not a one-hour task. Use standard Scrabble as the
+starting reference, but agree the exact rules and dictionary before coding them.
+The initial UI can use click-to-select tiles and board cells; drag-and-drop and
+visual polish can wait. Each row is estimated at **1-2 hours**.
+
+| Chunk | Result / stopping point |
+| --- | --- |
+| E1. Specify the opening-play rules | Choose the dictionary and its distribution/licensing approach, board/premium layout, tile distribution, rack size, blanks, opening placement, scoring, and replenishment rules. Record examples to test. If dictionary investigation exceeds the estimate, stop and re-estimate. |
+| E2. Model the board, tiles, racks, and bag | Add rule-oriented data structures independent of Flask/SQLite, with focused tests of the agreed representation and tile accounting. |
+| E3. Persist the play state | Add a versioned migration and storage for board, racks, bag, and scores. Test preservation of existing games and agree how already-ready games receive their initial play state. |
+| E4. Deal tiles and return private views | Initialize play using an injectable source of randomness. Each player sees their own rack, public board/scores, and permitted bag count; responses never expose the opponent's rack or bag order. |
+| E5. Validate opening placements | Test rack ownership, board bounds, distinct cells, a straight contiguous word, the required opening square, and blank assignments. Reject invalid plays without changing the game. |
+| E6. Validate dictionary membership | Connect the chosen dictionary through a small explicit boundary and test accepted/rejected words and agreed normalization. Document how the dictionary is installed and maintained. |
+| E7. Compute opening scores | Test premium squares, blank values, and any rack-clearing bonus using agreed examples. The server computes the score from placements. |
+| E8. Commit the opening move atomically | Save placement, score, rack/bag changes, turn, activity, and version together. Storage tests cover rollback and competing submissions for the same turn. |
+| E9. Apply end scoring to existing end rules | Once racks and scores exist, implement the agreed score treatment for pass endings, resignation, and timeout. Test that a terminal result is applied once; do not leave the earlier turn-only ending behavior accidentally in place. |
+| E10. Add the play endpoint | Accept tile placements and an expected version. API tests verify authorization, validation errors, private responses, and both players reading the committed result. |
+| E11. Display the board and caller's rack | Render the current game state and select candidate placements locally. Keep the UI small enough to understand and maintain. |
+| E12. Submit and show the opening play | Submit selected placements and refresh board, rack, score, and turn. Show rejected plays without losing track of the server's state. Document the milestone's limit: later connected plays are still next. |
+
+Likely files: a cohesive game-rules area, application play service and dictionary
+boundary, versioned SQLite play-state storage, play handler/read responses, web
+assets, and unit/storage/API tests. Agree the concrete file plan before E2;
+neither one giant handler nor a speculative general game engine is the goal.
+
+### Work after those milestones
+
+These are larger items to split into hour-sized chunks when their prerequisites
+are clearer. Ranges are provisional and include local tests and review.
+
+| Item | Rough estimate | Scope / dependency |
+| --- | --- | --- |
+| Connected plays and cross-words | 5-10 hours | Extend placement validation and scoring beyond an empty board, with examples covering all newly formed words. After E. |
+| Exchange tiles | 2-4 hours | Agree bag-size limits, exchange/draw order, turn and scoreless-turn effects, then add an atomic action and UI. After E. |
+| Complete natural end-of-game rules | 3-6 hours | Add rack-empty/bag-empty and remaining scoreless-turn conditions, final rack adjustments, and readable results. Build on C's terminal states and E9; this is required for a complete game. |
+| Recover identity / use another device | Design: 1-2 hours; implementation: re-estimate | Choose the promised recovery/sign-in experience first. A stable player ID separates seat ownership from expiring credentials, but alone provides no proof of identity or recovery. Include anonymous-seat migration. Move this earlier if A1 requires it. |
+| Retention and cleanup | 3-6 hours | Agree how long ended games and unused records remain, then add an explicit cleanup operation and deletion tests. Do not delete sessions still owning retained seats without a deliberate ownership policy. Scheduling is additional if required. |
+| Backup and restore | Plan: 1 hour; setup/rehearsal: re-estimate | Confirm what exists, agree an off-server backup and restore procedure, and verify restoration before relying on games worth keeping. Server changes and transfers need separate agreement. |
+| Container HTTP verification | Plan: 1 hour; implementation: re-estimate | Revisit the [deferred integration-suite question](OPEN-QUESTIONS.md#container-based-api-integration-suite); agree its added value and operational scope before adding or running tooling. |
+
+The proposed A-E path totals roughly **32-60 hours**, not including these later
+items. That is a planning envelope, not a commitment or a production-readiness
+claim. The next useful sitting is **A1: decide what continued access should mean**.
+Do not wait for all 32 chunks to be fully specified before starting; refine one
+small agreed implementation scope at a time.
+
+Keep versioning SQLite schema changes. Revisit PostgreSQL only if multiple app
+servers or sustained write contention become real constraints. Native clients,
+notifications, and UI polish can be planned when the basic game experience works.
 
 ## Working with the project owner
 
