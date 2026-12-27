@@ -13,6 +13,9 @@ class SystemClock(Clock):
 
 
 class SystemIdentifierGenerator(IdentifierGenerator):
+    def new_player_id(self) -> str:
+        return str(uuid4())
+
     def new_game_id(self) -> str:
         return str(uuid4())
 
