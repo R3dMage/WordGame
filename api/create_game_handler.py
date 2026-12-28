@@ -1,43 +1,49 @@
-"""Class-based HTTP handler; dependencies are explicit constructor arguments."""
+"""Create a game for the player identified by this request."""
 
-from flask import current_app, jsonify, request
+from flask import Response, jsonify, request
 from flask.views import MethodView
 
-from api.errors import error_response
-from api.session_cookie import set_cookie_on_response
+from api.errors import error_response, storage_error_response
+from api.session_cookie import SESSION_COOKIE_NAME, set_cookie_on_response
 from application.create_game import CreateGameService
-from application.game_storage import StorageError, StorageUnavailable
+from application.game_storage import StorageError
+from application.identity_models import IdentityRejection
+from application.player_identity_provider import PlayerIdentityProvider
 
 
 class CreateGameHttpHandler(MethodView):
-    def __init__(self, create_game_service: CreateGameService, secure_cookies: bool):
+    def __init__(
+        self,
+        create_game_service: CreateGameService,
+        identity_provider: PlayerIdentityProvider,
+        secure_cookies: bool,
+    ):
         self.create_game_service = create_game_service
+        self.identity_provider = identity_provider
         self.secure_cookies = secure_cookies
 
-    def post(self):
-        session_token = request.cookies.get("wordgame_session")
+    def post(self) -> Response:
+        session_token = request.cookies.get(SESSION_COOKIE_NAME)
         try:
-            creation_result = self.create_game_service.execute(session_token)
-        except StorageUnavailable:
-            busy_response = error_response(
-                "ST-001", "Storage is temporarily busy. Please retry shortly.", 503
-            )
-            busy_response.headers["Retry-After"] = "1"
-            return busy_response
-        except StorageError:
-            current_app.logger.exception("Game creation failed")
-            return error_response("ST-002", "Unable to complete the operation.", 500)
+            identity = self.identity_provider.resolve_or_create(session_token)
+        except StorageError as error:
+            return storage_error_response(error, "Player identification failed")
 
-        creation_response = jsonify(
-            game_id=creation_result.game_id,
-            status=creation_result.status,
-            seat=creation_result.seat,
-            invite_code=creation_result.invite_code,
-        )
-        creation_response.status_code = 201
-        creation_response.headers["Location"] = f"/api/games/{creation_result.game_id}"
-        set_cookie_on_response(
-            creation_response, creation_result.session_token,
-            creation_result.session_max_age, self.secure_cookies,
-        )
-        return creation_response
+        if isinstance(identity, IdentityRejection):
+            return error_response("GA-002", "Player access denied.", 403)
+
+        response = self._create_game_response(identity.player_id)
+        if identity.new_cookie is not None:
+            set_cookie_on_response(response, identity.new_cookie, self.secure_cookies)
+        return response
+
+    def _create_game_response(self, player_id: str) -> Response:
+        try:
+            game = self.create_game_service.execute(player_id)
+        except StorageError as error:
+            return storage_error_response(error, "Game creation failed")
+
+        response = jsonify(game_id=game.game_id, status=game.status, seat=game.seat, invite_code=game.invite_code)
+        response.status_code = 201
+        response.headers["Location"] = f"/api/games/{game.game_id}"
+        return response

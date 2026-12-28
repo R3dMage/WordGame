@@ -1,96 +1,69 @@
+from contextlib import closing
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
 
 from application.create_game import CreateGameService
-from application.creation_dependencies import Clock
 from application.game_models import GetGameResult
 from application.get_game import GameUnavailable, GetGameService
 from application.join_game import JoinGameService
-from application.session_lookup import SessionLookup
 from infrastructure.sqlite_game_storage import SqliteGameStorage
 from infrastructure.system_dependencies import SystemIdentifierGenerator
 
 
 class GetGameServiceIntegrationTests(unittest.TestCase):
     def setUp(self):
-        database_directory = TemporaryDirectory()
-        self.addCleanup(database_directory.cleanup)
-        self.database_path = Path(database_directory.name) / "games.sqlite3"
-        self.game_storage = SqliteGameStorage(self.database_path)
-        self.game_storage.initialize()
-        self.clock_mock = Mock(spec_set=Clock)
-        self.clock_mock.now.return_value = 1_700_000_000
-        self.session_lookup = SessionLookup(self.game_storage)
-        self.create_game_service = CreateGameService(
-            self.game_storage, self.clock_mock, SystemIdentifierGenerator(), self.session_lookup,
-            session_lifetime_seconds=3600,
-        )
-        self.join_game_service = JoinGameService(
-            self.game_storage, self.clock_mock, SystemIdentifierGenerator(), self.session_lookup,
-            session_lifetime_seconds=3600,
-        )
-        self.get_game_service = GetGameService(self.game_storage, self.session_lookup, self.clock_mock)
-        self.creation_result = self.create_game_service.execute(None)
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.database_path = Path(directory.name) / "games.sqlite3"
+        self.storage = SqliteGameStorage(self.database_path)
+        self.storage.initialize()
+        with closing(sqlite3.connect(self.database_path, autocommit=True)) as database:
+            database.execute("INSERT INTO players (id) VALUES ('creator'), ('joiner')")
 
-    def test_create_read_join_and_read_both_seats_without_mutating_on_reads(self):
-        game_id = self.creation_result.game_id
-        before_waiting_read = self.database_path.read_bytes()
+        self.create_service = CreateGameService(self.storage, SystemIdentifierGenerator())
+        self.get_service = GetGameService(self.storage)
+        self.game = self.create_service.execute("creator")
 
-        waiting_game = self.get_game_service.execute(game_id, self.creation_result.session_token)
+    def test_reading_a_waiting_game_leaves_it_unchanged(self):
+        before = self.database_path.read_bytes()
 
-        self.assertEqual(waiting_game, GetGameResult(game_id, "waiting", 1))
-        self.assertEqual(self.database_path.read_bytes(), before_waiting_read)
-        join_result = self.join_game_service.execute(self.creation_result.invite_code, None)
-        before_ready_reads = self.database_path.read_bytes()
+        result = self.get_service.execute(self.game.game_id, "creator")
 
-        creator_game = self.get_game_service.execute(game_id, self.creation_result.session_token)
-        joiner_game = self.get_game_service.execute(game_id, join_result.session_token)
+        self.assertEqual(result, GetGameResult(self.game.game_id, "waiting", 1))
+        self.assertEqual(self.database_path.read_bytes(), before)
 
-        self.assertEqual(creator_game, GetGameResult(game_id, "ready", 1))
-        self.assertEqual(joiner_game, GetGameResult(game_id, "ready", 2))
-        self.assertEqual(self.database_path.read_bytes(), before_ready_reads)
+    def test_each_player_reads_their_own_seat(self):
+        join_service = JoinGameService(self.storage)
+        join_service.execute(self.game.invite_code, "joiner")
+        before = self.database_path.read_bytes()
 
-    def test_access_survives_reopening_storage_and_creating_another_game(self):
-        second_creation = self.create_game_service.execute(self.creation_result.session_token)
+        for player_id, seat in (("creator", 1), ("joiner", 2)):
+            with self.subTest(player_id=player_id):
+                result = self.get_service.execute(self.game.game_id, player_id)
+
+                self.assertEqual(result, GetGameResult(self.game.game_id, "ready", seat))
+                self.assertEqual(self.database_path.read_bytes(), before)
+
+    def test_both_games_remain_accessible_after_reopening_storage(self):
+        second_game = self.create_service.execute("creator")
         reopened_storage = SqliteGameStorage(self.database_path)
         reopened_storage.initialize()
-        returning_service = GetGameService(reopened_storage, SessionLookup(reopened_storage), self.clock_mock)
-        before_reads = self.database_path.read_bytes()
+        returning_service = GetGameService(reopened_storage)
 
-        for game_id in (self.creation_result.game_id, second_creation.game_id):
+        for game_id in (self.game.game_id, second_game.game_id):
             with self.subTest(game_id=game_id):
-                self.assertEqual(
-                    returning_service.execute(game_id, self.creation_result.session_token),
-                    GetGameResult(game_id, "waiting", 1),
-                )
-        self.assertEqual(self.database_path.read_bytes(), before_reads)
+                result = returning_service.execute(game_id, "creator")
 
-    def test_rejected_reads_do_not_create_sessions_or_change_games_seats_or_invites(self):
-        stranger_creation = self.create_game_service.execute(None)
-        before_reads = self.database_path.read_bytes()
-        for game_id, session_token, reason in (
-            (self.creation_result.game_id, None, "missing_session"),
-            (self.creation_result.game_id, "", "invalid_session"),
-            (self.creation_result.game_id, "x" * 129, "invalid_session"),
-            (self.creation_result.game_id, "unknown-token", "unknown_session"),
-            ("missing-game", self.creation_result.session_token, "missing_game"),
-            (self.creation_result.game_id, stranger_creation.session_token, "not_in_game"),
-        ):
-            with self.subTest(reason=reason):
-                with self.assertRaises(GameUnavailable) as raised_error:
-                    self.get_game_service.execute(game_id, session_token)
+                self.assertEqual(result, GetGameResult(game_id, "waiting", 1))
 
-                self.assertEqual(raised_error.exception.reason, reason)
-                self.assertEqual(self.database_path.read_bytes(), before_reads)
+    def test_rejected_reads_leave_storage_unchanged(self):
+        before = self.database_path.read_bytes()
 
-    def test_expired_session_is_rejected_without_renewal_or_replacement(self):
-        self.clock_mock.now.return_value += 3600
-        before_read = self.database_path.read_bytes()
+        for game_id, player_id in (("missing-game", "creator"), (self.game.game_id, "joiner")):
+            with self.subTest(game_id=game_id):
+                with self.assertRaises(GameUnavailable):
+                    self.get_service.execute(game_id, player_id)
 
-        with self.assertRaises(GameUnavailable) as raised_error:
-            self.get_game_service.execute(self.creation_result.game_id, self.creation_result.session_token)
-
-        self.assertEqual(raised_error.exception.reason, "expired_session")
-        self.assertEqual(self.database_path.read_bytes(), before_read)
+                self.assertEqual(self.database_path.read_bytes(), before)

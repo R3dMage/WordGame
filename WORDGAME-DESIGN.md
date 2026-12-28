@@ -20,13 +20,17 @@ Use three endpoints. The names below are proposed defaults.
 
 | Endpoint | Behavior |
 | --- | --- |
-| `POST /api/games` | Create a waiting game, assign seat one to the caller's session, and return the game ID and a private invite code. |
-| `POST /api/games/join` | Redeem the invite code from the JSON body and assign seat two to the caller's session. Return the game ID and mark the game ready. |
-| `GET /api/games/<id>` | For a session with a seat in this game, return the game ID, its waiting or ready status, and the caller's seat. |
+| `POST /api/games` | Create a waiting game, assign seat one to the identified player, and return the game ID and a private invite code. |
+| `POST /api/games/join` | Redeem the invite code from the JSON body and assign seat two to the identified player. Return the game ID and mark the game ready. |
+| `GET /api/games/<id>` | For a player with a seat in this game, return the game ID, its waiting or ready status, and the caller's seat. |
 
-The persistent browser cookie carries an opaque random session ID. SQLite holds the session, games, seat assignments, and invite state. Both friends use the same game ID after joining. The server determines the caller's seat from the cookie, so one browser session can hold seats in several games. Use a Secure, HttpOnly, host-only cookie with SameSite=Lax. Session expiry and continued access are unresolved; the comparison implementation uses a fixed 90-day lifetime, which is not an agreed long-term policy. See the security section and OPEN-QUESTIONS.md. Players return in the same browser profile while the cookie is available. Accounts, cross-device recovery, and a game list screen are later work.
+A browser cookie identifies a session. SQLite links that session to a player, and
+the player owns seats in one or more games. Both friends use the same game ID
+after joining. The cookie is Secure, HttpOnly, host-only and SameSite=Lax.
+Alpha uses a fixed 90-day lifetime. Players can return in the same browser
+while the cookie and session remain valid. Accounts and recovery are later work.
 
-Use an unguessable, single-use invite code. Redeem it and assign the second seat in one database transaction. Enforce one occupant per seat and one seat per session per game. Keep credentials out of game responses and logs, and send private responses with `Cache-Control: no-store`.
+Use an unguessable, single-use invite code. Redeem it and assign the second seat in one database transaction. Enforce one occupant per seat and one seat per player per game. Keep credentials out of game responses and logs, and send private responses with `Cache-Control: no-store`.
 
 **Done when** two separate local `curl` cookie files can create and join a game and each read its own seat. A third cookie file cannot read the game or reuse the invite. Recreate the API container, then prove the first two cookie files still work. Create a second game with the first cookie file and confirm it retains access to the first game.
 
@@ -36,14 +40,13 @@ Recorded: 2026-12-07, from the review with Violet. This section records the
 security approach discussed for the create-game comparison and distinguishes it
 from policies still requiring agreement. It does not establish production
 acceptance or authorize implementation changes, additional checks, or tooling.
-The comparison currently implements creation only; joining and retrieval remain
-later work.
+The current API implements creation, joining and retrieval.
 
 ### Anonymous session identity and credential storage
 
 The reviewed approach uses an opaque session token to identify a browser, rather
 than a user account. The token contains no encoded username, game ID, or seat.
-One session can own seats in multiple games; a public game ID alone is not proof
+One player can own seats in multiple games; a public game ID alone is not proof
 of membership.
 
 - `SystemIdentifierGenerator.new_session_token()` calls Python's standard-library
@@ -144,21 +147,15 @@ README's local Docker example currently puts the override in a later note;
 align the operating instructions with the agreed policy rather than expecting
 Violet to infer configuration. Updating those commands is a separate change.
 
-### Expiration and lasting ownership remain unresolved
+### Session expiry and seat ownership
 
-The current session and cookie lifetime is fixed at 90 days from session
-creation; creating more games does not extend it. New sessions do not inherit
-old seats. This can strand a recently created or ongoing game when its browser
-identity expires, even though the game and seat records remain stored.
+A player keeps their seats when a session expires. Alpha has no way to prove
+that a returning visitor without a valid cookie is the same player. The next
+valid create or join request gives that visitor a new anonymous identity.
+A game started on day 89 of a session can therefore become inaccessible on day 90.
 
-Do not treat this as an accepted long-term lifetime or access-continuity policy.
 See [Session expiry and continued access to games](OPEN-QUESTIONS.md#session-expiry-and-continued-access-to-games)
-for the decision to make about renewal, recovery, and retained ownership.
-
-Future user/account IDs could provide a stable identity to which browser/device
-sessions attach. A user ID would identify an account; a session token would
-remain a credential. Account design and migration of anonymous seats remain
-later work, not a change authorized by this note.
+for the long-term renewal and recovery questions.
 
 ### References
 
@@ -190,31 +187,18 @@ SQLite databases before a UI exists. A thin web client comes early here because
 seeing and using the game will make later work easier to evaluate. We do not need
 a draggable board to create a game or pass a turn.
 
-### A. Keep an active player's access working — 3-5 hours
+### A. Player identity for Alpha
 
-There is currently no separate user record: seats reference the browser session
-hash directly. The session and cookie expire 90 days after creation, and reading
-or creating more games does not renew them. Expiry strands access, rather than
-deleting the games.
+Players own seats. Browser sessions identify players. A player ID is independent
+of any browser credential. Display names are optional and entry is deferred to
+the UI. The HTTP handlers use an injected identity provider before calling game
+services. A new anonymous player and session are saved together, independently
+of game creation or joining.
 
-For the smallest next increment, consider renewing a still-valid session during
-use while preserving its seats. This helps returning players, but cannot recover
-a lost cookie or a session that has already expired. A stable player identity
-with recoverable sign-in is a separate, larger option; renewal does not solve it.
-The estimates below assume we choose renewal first. If recovery is required now,
-design and estimate that path before implementing A2.
-
-| Chunk | Estimate | Result / stopping point |
-| --- | --- | --- |
-| A1. Agree on access continuity | 1 hour | Decide what active use renews, when renewal happens, the lifetime, and what players should expect after inactivity or cookie loss. Record the decision against the existing [expiry question](OPEN-QUESTIONS.md#session-expiry-and-continued-access-to-games). |
-| A2. Implement stored renewal | 1-2 hours | Renew eligible sessions without replacing ownership. Time-controlled service/storage tests cover the renewal boundary, an already-expired session, and multiple games retaining their seats. |
-| A3. Keep the browser cookie in step | 1-2 hours | Apply the agreed renewal behavior to the relevant API responses. Tests show browser and stored expiry agree, including a game created just before the original expiry. Update the API reference. |
-
-Likely files: `application/session_lookup.py`, `application/session_identity.py`,
-the session models/storage contract, `infrastructure/sqlite_game_storage.py`,
-`api/session_cookie.py`, affected handlers, and their tests. Retrieval currently
-never writes or sets a cookie; changing that behavior needs an explicit decision
-in A1.
+Alpha accepts a fixed 90-day session lifetime. Cookie loss or expiry can strand
+access. A different browser can create a separate player for the same person.
+Renewal, accounts and recovery are deferred. See the
+[access question](OPEN-QUESTIONS.md#session-expiry-and-continued-access-to-games).
 
 ### B. Use the existing game API in a small web client — 6-11 hours
 
@@ -253,7 +237,7 @@ as implementation defaults.
 | Chunk | Estimate | Result / stopping point |
 | --- | --- | --- |
 | C1. Agree on states and deadlines | 1 hour | Write allowed transitions, who can trigger them, waiting/inactivity limits, and what counts as activity. Decide what an existing waiting/ready game means under the new policy. Reading a page should not automatically keep an abandoned game alive. |
-| C2. Persist lifecycle information | 1-2 hours | Version the SQLite schema for the agreed states, timestamps, and end reason. Migration tests preserve existing games, seats, and invites under the agreed legacy-data policy. |
+| C2. Persist lifecycle information | 1-2 hours | Version the SQLite schema for the agreed states, timestamps, and end reason. Alpha can start with an empty database. Agree on retention before supporting upgrades. |
 | C3. Expire waiting games and their invites | 1-2 hours | Enforce the waiting deadline on join and relevant reads/listing. Tests cover just before/at the deadline and a join competing with expiry; a late invite cannot revive the game. |
 | C4. Cancel an unjoined game | 1-2 hours | Add the creator's cancellation action. Its transaction prevents a competing join from both succeeding and leaves the ended game readable. |
 | C5. Resign from a two-player game | 1-2 hours | Add a member-only resignation action and record the agreed outcome. Ended games reject subsequent state-changing game actions. |
@@ -261,7 +245,7 @@ as implementation defaults.
 | C7. Show lifecycle and end actions in the UI | 1-2 hours | Display the reason a game ended, expose cancel/resign where allowed, and keep ended games accessible from the game list. |
 
 Likely files: game models, lifecycle rules/application services, storage contract
-and SQLite migration/transactions, handlers, web assets, and corresponding tests.
+and SQLite transactions, handlers, web assets, and corresponding tests.
 Keep the transition rules independent of HTTP and SQL.
 
 For a small first implementation, consider checking deadlines when games are
@@ -298,7 +282,7 @@ visual polish can wait. Each row is estimated at **1-2 hours**.
 | --- | --- |
 | E1. Specify the opening-play rules | Choose the dictionary and its distribution/licensing approach, board/premium layout, tile distribution, rack size, blanks, opening placement, scoring, and replenishment rules. Record examples to test. If dictionary investigation exceeds the estimate, stop and re-estimate. |
 | E2. Model the board, tiles, racks, and bag | Add rule-oriented data structures independent of Flask/SQLite, with focused tests of the agreed representation and tile accounting. |
-| E3. Persist the play state | Add a versioned migration and storage for board, racks, bag, and scores. Test preservation of existing games and agree how already-ready games receive their initial play state. |
+| E3. Persist the play state | Add storage for board, racks, bag, and scores. If games must survive the change, decide how to initialize them. |
 | E4. Deal tiles and return private views | Initialize play using an injectable source of randomness. Each player sees their own rack, public board/scores, and permitted bag count; responses never expose the opponent's rack or bag order. |
 | E5. Validate opening placements | Test rack ownership, board bounds, distinct cells, a straight contiguous word, the required opening square, and blank assignments. Reject invalid plays without changing the game. |
 | E6. Validate dictionary membership | Connect the chosen dictionary through a small explicit boundary and test accepted/rejected words and agreed normalization. Document how the dictionary is installed and maintained. |
@@ -324,16 +308,12 @@ are clearer. Ranges are provisional and include local tests and review.
 | Connected plays and cross-words | 5-10 hours | Extend placement validation and scoring beyond an empty board, with examples covering all newly formed words. After E. |
 | Exchange tiles | 2-4 hours | Agree bag-size limits, exchange/draw order, turn and scoreless-turn effects, then add an atomic action and UI. After E. |
 | Complete natural end-of-game rules | 3-6 hours | Add rack-empty/bag-empty and remaining scoreless-turn conditions, final rack adjustments, and readable results. Build on C's terminal states and E9; this is required for a complete game. |
-| Recover identity / use another device | Design: 1-2 hours; implementation: re-estimate | Choose the promised recovery/sign-in experience first. A stable player ID separates seat ownership from expiring credentials, but alone provides no proof of identity or recovery. Include anonymous-seat migration. Move this earlier if A1 requires it. |
-| Retention and cleanup | 3-6 hours | Agree how long ended games and unused records remain, then add an explicit cleanup operation and deletion tests. Do not delete sessions still owning retained seats without a deliberate ownership policy. Scheduling is additional if required. |
+| Recover identity / use another device | Design: 1-2 hours; implementation: re-estimate | Choose the promised recovery/sign-in experience first. A stable player ID separates seat ownership from expiring credentials, but alone provides no proof of identity or recovery. Decide how to associate an existing anonymous player with an account. |
+| Retention and cleanup | 3-6 hours | Agree how long ended games and unused records remain, then add an explicit cleanup operation and deletion tests. Preserve players who own retained seats. Scheduling is additional if required. |
 | Backup and restore | Plan: 1 hour; setup/rehearsal: re-estimate | Confirm what exists, agree an off-server backup and restore procedure, and verify restoration before relying on games worth keeping. Server changes and transfers need separate agreement. |
 | Container HTTP verification | Plan: 1 hour; implementation: re-estimate | Revisit the [deferred integration-suite question](OPEN-QUESTIONS.md#container-based-api-integration-suite); agree its added value and operational scope before adding or running tooling. |
 
-The proposed A-E path totals roughly **32-60 hours**, not including these later
-items. That is a planning envelope, not a commitment or a production-readiness
-claim. The next useful sitting is **A1: decide what continued access should mean**.
-Do not wait for all 32 chunks to be fully specified before starting; refine one
-small agreed implementation scope at a time.
+The next proposed sitting is **B1**, browser request protection for the web client.
 
 Keep versioning SQLite schema changes. Revisit PostgreSQL only if multiple app
 servers or sustained write contention become real constraints. Native clients,
@@ -342,4 +322,3 @@ notifications, and UI polish can be planned when the basic game experience works
 ## Working with the project owner
 
 Use this as the handoff for implementation. Begin with the first win when the owner asks to build. For any step the owner needs to take, say what is already confirmed, where to take the step, what it does, and what the result will tell us. Give one path at a time. When troubleshooting, quote the exact evidence and explain how it leads to the next check. Record the commands that actually worked so the owner can reproduce the deployment.
-

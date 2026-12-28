@@ -7,9 +7,9 @@ See the [README](README.md) for local setup and Docker commands.
 | Endpoint | Behavior |
 | --- | --- |
 | `GET /api/health` | Return HTTP 200 and `{"status":"ok"}`. |
-| `POST /api/games` | Create a waiting game and assign seat one to the caller's session. Create a session if needed, or reuse an unexpired session. Return HTTP 201 with `game_id`, `status`, `seat`, and a private `invite_code`. |
-| `POST /api/games/join` | Redeem an invite, assign seat two to the caller's session, and mark the game ready. Return HTTP 200 with `game_id`, `status`, and `seat`. |
-| `GET /api/games/<game_id>` | For an unexpired session with a seat in the game, return HTTP 200 with `game_id`, `status`, and the caller's `seat`. |
+| `POST /api/games` | Create a waiting game and assign seat one to the identified player. Create a session if needed, or reuse an unexpired session. Return HTTP 201 with `game_id`, `status`, `seat`, and a private `invite_code`. |
+| `POST /api/games/join` | Redeem an invite, assign seat two to the identified player, and mark the game ready. Return HTTP 200 with `game_id`, `status`, and `seat`. |
+| `GET /api/games/<game_id>` | For a recognized player with a seat in the game, return HTTP 200 with `game_id`, `status`, and the caller's `seat`. |
 
 The creation response includes a `Location` header for reading the created game.
 
@@ -38,12 +38,18 @@ Only `application/json` is accepted; media-type parameters such as
 1-128 ASCII letters, digits, underscores, or hyphens. Codes are case-sensitive
 and are not trimmed or otherwise normalized. Additional JSON fields are ignored.
 
-Joining reuses an unexpired browser session or creates one on success. The
-transaction saves any new session, assigns seat two, marks the game ready, and
-deletes the outstanding invite together. The creator cannot take a second seat;
-a rejected self-join leaves the invite usable by a friend. Failed joins leave
-the stored data and browser cookie unchanged. Two competing callers cannot both
-redeem the same invite.
+Create and join resolve identity after request validation. A recognized session
+supplies its player ID. Otherwise the provider saves a player and session together
+before the game operation. After creating a response, the handler adds
+the new cookie directly, including on a rejected invite or a handled storage error
+during the game operation. A retry can then use the saved identity. Malformed join requests and
+blocked origins create nothing. If saving the identity fails, the game service
+never runs and the browser receives no new cookie.
+
+The join transaction assigns seat two, marks the game ready and removes the invite
+together. A failed join leaves the game, seats and invite unchanged. A player
+cannot occupy both seats, even from different sessions. Only one competing
+joiner can redeem an invite.
 
 Successful JSON contains only `game_id`, `status` (`ready`), and `seat` (`2`).
 The session credential is carried only in the cookie. Keep both players' cookies
@@ -62,9 +68,10 @@ Errors produced by the game handlers and their shared origin check contain
 | 415 | `RQ-002` | Unsupported content type. |
 | 413 | `RQ-003` | Join request body exceeds 8192 bytes. |
 | 403 | `SC-001` | Request origin is not allowed. |
+| 403 | `GA-002` | The identity provider denied access to create or join. |
 | 404 | `GI-001` | Invitation unavailable, including a code already redeemed. |
-| 404 | `GA-001` | Game unavailable: missing, invalid, unknown, or expired session; missing game; or no seat for this session. |
-| 409 | `GI-002` | This session already has a seat in the game. |
+| 404 | `GA-001` | Game unavailable: missing, invalid, unknown, or expired session; missing game; or no seat for this player. |
+| 409 | `GI-002` | This player already has a seat in the game. |
 | 503 | `ST-001` | Storage temporarily busy; `Retry-After: 1` asks the caller to retry. |
 | 500 | `ST-002` | Storage failure; technical details are logged rather than returned. |
 
@@ -160,15 +167,18 @@ Docker image if tests pass. It does not currently measure or enforce coverage.
 - `api/create_game_handler.py`, `api/join_game_handler.py`, and
   `api/get_game_handler.py` contain the HTTP handlers registered by
   `api/games_blueprint.py`. `api/session_cookie.py` applies the cookie settings
-  for creation and joining; retrieval does not set a cookie.
+  directly to the response for creation and joining. Retrieval never sets a cookie.
 - `application/create_game.py` handles game creation, first-seat assignment,
   and invite generation and hashing. `application/join_game.py` coordinates
-  invite redemption. `application/get_game.py` checks session validity and game
-  membership before returning the caller's game information.
-- `application/session_lookup.py` recognizes existing sessions and reports
-  internal rejection reasons. It is injected into the retrieval service and
-  `SessionIdentityResolver` in `application/session_identity.py`, which reuses
-  existing sessions or prepares replacements for creation and joining.
+  invite redemption. `application/get_game.py` verifies membership by player ID.
+- Handlers receive a `PlayerIdentityProvider` from startup. The anonymous provider
+  uses `SessionLookup` for read-only recognition. Only create and join call
+  `resolve_or_create`. Game services receive the resulting player ID.
+  See `tests/integration/test_identity_provider.py` for a cookie-free example
+  using a different provider and the same game services.
+- `application/identity_models.py` holds player and session data. SQLite implements
+  both `IdentityStorage` and `GameStorage`. A player and initial session are saved
+  independently of any game.
 - `application/game_storage.py` and `application/creation_dependencies.py`
   define the storage, clock, and identifier-generator contracts.
 - `infrastructure/` provides SQLite storage and the system implementations of
@@ -192,17 +202,14 @@ origin checks, response caching, and cookie settings. Sessions currently have a
 fixed 90-day lifetime. Continued access after expiry and record cleanup remain
 [open questions](OPEN-QUESTIONS.md#session-expiry-and-continued-access-to-games).
 
-Startup creates new databases at schema version 2. Existing version-1 databases
-are upgraded automatically in a transaction: startup adds `game_invites`, retains
-the existing sessions, games, and seats, then records version 2. Existing games
-are retained without invites; the upgrade does not generate or deliver codes for
-them. Further starts leave version-2 databases unchanged. Other schema versions,
-including archived prototype databases, are not supported.
+Startup creates a missing SQLite database with five tables at version 3.
+Both `sessions.player_id` and `game_seats.player_id` reference `players.id`.
+Players can have a null display name. Removing a session leaves seat ownership intact.
 
-Back up an existing database before deploying the upgrade. The version-1
-application cannot open version-2 databases, so reverting the application also
-requires restoring its matching database backup. To inspect the schema version
-in SQLite, run `PRAGMA user_version;`; after a successful upgrade it returns `2`.
+Startup reuses version 3 and refuses older versions without modifying them.
+There are no automatic migrations or resets. For a disposable Alpha database,
+stop the app and move the old file aside before restarting. Check the configured
+path first. The previous app cannot open a version 3 file.
 
 ## Deployment
 

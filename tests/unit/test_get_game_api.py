@@ -6,19 +6,21 @@ from application.create_game import CreateGameService
 from application.game_models import GetGameResult
 from application.game_storage import StorageError, StorageUnavailable
 from application.get_game import GameUnavailable, GetGameService
+from application.identity_models import IdentityRejection, PlayerIdentity
 from application.join_game import JoinGameService
+from application.player_identity_provider import PlayerIdentityProvider
 
 
 class GetGameApiTests(unittest.TestCase):
     def setUp(self):
-        self.create_game_service_mock = Mock(spec_set=CreateGameService)
-        self.join_game_service_mock = Mock(spec_set=JoinGameService)
-        self.get_game_service_mock = Mock(spec_set=GetGameService)
-        self.get_game_service_mock.execute.return_value = GetGameResult("game-one", "waiting", 1)
-        self.app = create_app(
-            self.create_game_service_mock, self.join_game_service_mock, self.get_game_service_mock,
-        )
-        self.app.config["TESTING"] = True
+        self.identity_provider = Mock(spec_set=PlayerIdentityProvider)
+        self.identity_provider.resolve.return_value = PlayerIdentity("player")
+        self.create_service = Mock(spec_set=CreateGameService)
+        self.join_service = Mock(spec_set=JoinGameService)
+        self.get_service = Mock(spec_set=GetGameService)
+        self.get_service.execute.return_value = GetGameResult("game", "waiting", 1)
+        self.app = create_app(self.create_service, self.join_service, self.get_service, self.identity_provider)
+        self.app.testing = True
         self.player_client = self.app.test_client()
 
     def assert_private_response(self, response):
@@ -26,131 +28,158 @@ class GetGameApiTests(unittest.TestCase):
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertNotIn("Set-Cookie", response.headers)
 
-    def test_success_returns_only_game_id_status_and_callers_seat(self):
-        self.player_client.set_cookie("wordgame_session", "private-session-token")
+    def assert_game_unavailable(self, response):
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json, {"errorCode": "GA-001", "message": "This game is unavailable."})
+        self.assert_private_response(response)
+
+    def test_member_receives_only_game_status_and_own_seat(self):
         for status, seat in (("waiting", 1), ("ready", 1), ("ready", 2)):
             with self.subTest(status=status, seat=seat):
-                self.get_game_service_mock.execute.return_value = GetGameResult("game-one", status, seat)
+                self.get_service.execute.return_value = GetGameResult("game", status, seat)
 
-                response = self.player_client.get("/api/games/game-one")
+                response = self.player_client.get("/api/games/game")
 
                 self.assertEqual(response.status_code, 200)
-                self.assertEqual(response.get_json(), {"game_id": "game-one", "status": status, "seat": seat})
+                self.assertEqual(response.json, {"game_id": "game", "status": status, "seat": seat})
                 self.assert_private_response(response)
-        self.get_game_service_mock.execute.assert_called_with("game-one", "private-session-token")
-        self.create_game_service_mock.execute.assert_not_called()
-        self.join_game_service_mock.execute.assert_not_called()
 
-    def test_missing_cookie_is_forwarded_to_service(self):
-        self.player_client.get("/api/games/game-one")
+    def test_cookie_goes_to_the_provider_and_player_id_goes_to_the_service(self):
+        self.player_client.set_cookie("wordgame_session", "private-token")
 
-        self.get_game_service_mock.execute.assert_called_once_with("game-one", None)
+        self.player_client.get("/api/games/game")
 
-    def test_access_rejections_share_one_response_and_log_only_the_internal_reason(self):
-        self.player_client.set_cookie("wordgame_session", "private-session-token")
-        for reason in (
-            "missing_session", "invalid_session", "unknown_session", "expired_session",
-            "missing_game", "not_in_game",
-        ):
+        self.identity_provider.resolve.assert_called_once_with("private-token")
+        self.get_service.execute.assert_called_once_with("game", "player")
+        self.create_service.execute.assert_not_called()
+        self.join_service.execute.assert_not_called()
+
+    def test_missing_cookie_never_creates_an_identity(self):
+        self.identity_provider.resolve.return_value = IdentityRejection("missing_session")
+
+        with self.assertLogs(self.app.logger, level="WARNING"):
+            self.player_client.get("/api/games/game")
+
+        self.identity_provider.resolve.assert_called_once_with(None)
+        self.identity_provider.resolve_or_create.assert_not_called()
+
+    def test_rejected_identity_stops_game_lookup(self):
+        for reason in ("missing_session", "invalid_session", "unknown_session", "expired_session"):
             with self.subTest(reason=reason):
-                self.get_game_service_mock.execute.side_effect = GameUnavailable(reason)
+                self.identity_provider.resolve.return_value = IdentityRejection(reason)
 
-                with self.assertLogs(self.app.logger, level="WARNING") as captured_logs:
-                    response = self.player_client.get("/api/games/game-one")
+                with self.assertLogs(self.app.logger, level="WARNING"):
+                    response = self.player_client.get("/api/games/game")
 
-                self.assertEqual(response.status_code, 404)
-                self.assertEqual(response.get_json(), {
-                    "errorCode": "GA-001", "message": "This game is unavailable.",
-                })
-                self.assert_private_response(response)
-                self.assertEqual(len(captured_logs.records), 1)
-                self.assertEqual(captured_logs.records[0].getMessage(), f"Game retrieval rejected: {reason}")
-                self.assertIsNone(captured_logs.records[0].exc_info)
-                self.assertNotIn("private-session-token", captured_logs.output[0])
-                self.assertNotIn(reason, response.get_data(as_text=True))
+                self.assert_game_unavailable(response)
+                self.get_service.execute.assert_not_called()
 
-    def test_busy_storage_returns_retryable_response(self):
-        self.get_game_service_mock.execute.side_effect = StorageUnavailable("private database details")
+    def test_lookup_failure_stops_game_retrieval(self):
+        self.identity_provider.resolve.side_effect = StorageUnavailable
 
-        response = self.player_client.get("/api/games/game-one")
+        response = self.player_client.get("/api/games/game")
 
         self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.get_json(), {
+        self.assertNotIn("Set-Cookie", response.headers)
+        self.get_service.execute.assert_not_called()
+
+    def test_rejection_log_contains_the_reason_without_the_token(self):
+        self.player_client.set_cookie("wordgame_session", "private-token")
+        self.identity_provider.resolve.return_value = IdentityRejection("expired_session")
+
+        with self.assertLogs(self.app.logger, level="WARNING") as logs:
+            self.player_client.get("/api/games/game")
+
+        self.assertEqual(len(logs.records), 1)
+        self.assertEqual(logs.records[0].getMessage(), "Game retrieval rejected: expired_session")
+        self.assertIsNone(logs.records[0].exc_info)
+
+    def test_nonmember_cannot_tell_whether_the_game_exists(self):
+        for reason in ("missing_game", "not_in_game"):
+            with self.subTest(reason=reason):
+                self.get_service.execute.side_effect = GameUnavailable(reason)
+
+                with self.assertLogs(self.app.logger, level="WARNING") as logs:
+                    response = self.player_client.get("/api/games/game")
+
+                self.assert_game_unavailable(response)
+                self.assertEqual(logs.records[0].getMessage(), f"Game retrieval rejected: {reason}")
+
+    def test_busy_storage_asks_the_client_to_retry(self):
+        self.get_service.execute.side_effect = StorageUnavailable("private database details")
+
+        response = self.player_client.get("/api/games/game")
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json, {
             "errorCode": "ST-001", "message": "Storage is temporarily busy. Please retry shortly.",
         })
         self.assertEqual(response.headers["Retry-After"], "1")
         self.assert_private_response(response)
 
-    def test_storage_failure_is_logged_and_returns_generic_error(self):
-        self.get_game_service_mock.execute.side_effect = StorageError("private database details")
+    def test_storage_details_stay_out_of_the_error_response(self):
+        self.get_service.execute.side_effect = StorageError("private database details")
 
-        with self.assertLogs(self.app.logger, level="ERROR") as captured_logs:
-            response = self.player_client.get("/api/games/game-one")
+        with self.assertLogs(self.app.logger, level="ERROR") as logs:
+            response = self.player_client.get("/api/games/game")
 
         self.assertEqual(response.status_code, 500)
-        self.assertEqual(response.get_json(), {
-            "errorCode": "ST-002", "message": "Unable to complete the operation.",
-        })
+        self.assertEqual(response.json, {"errorCode": "ST-002", "message": "Unable to complete the operation."})
         self.assert_private_response(response)
-        self.assertNotIn("private database details", response.get_data(as_text=True))
-        self.assertIn("Game retrieval failed", captured_logs.output[0])
+        self.assertIn("Game retrieval failed", logs.output[0])
 
-    def test_cross_origin_request_is_rejected_before_service_call(self):
-        response = self.player_client.get(
-            "/api/games/game-one", headers={"Origin": "https://other.example"},
-        )
+    def test_origin_check_precedes_identity_lookup(self):
+        response = self.player_client.get("/api/games/game", headers={"Origin": "https://other.example"})
 
         self.assertEqual(response.status_code, 403)
-        self.assertEqual(response.get_json(), {
-            "errorCode": "SC-001", "message": "Request origin is not allowed.",
-        })
         self.assert_private_response(response)
-        self.get_game_service_mock.execute.assert_not_called()
+        self.identity_provider.resolve.assert_not_called()
+        self.get_service.execute.assert_not_called()
 
     def test_configured_public_origin_is_accepted(self):
         public_app = create_app(
-            self.create_game_service_mock, self.join_game_service_mock, self.get_game_service_mock,
+            self.create_service, self.join_service, self.get_service, self.identity_provider,
             public_origin="https://wordgame.example",
         )
 
-        response = public_app.test_client().get(
-            "/api/games/game-one", headers={"Origin": "https://wordgame.example"},
-        )
+        response = public_app.test_client().get("/api/games/game", headers={"Origin": "https://wordgame.example"})
 
         self.assertEqual(response.status_code, 200)
-        self.get_game_service_mock.execute.assert_called_once_with("game-one", None)
+        self.get_service.execute.assert_called_once_with("game", "player")
 
     def test_post_to_game_resource_does_not_invoke_game_services(self):
-        response = self.player_client.post("/api/games/game-one")
+        response = self.player_client.post("/api/games/game")
 
         self.assertEqual(response.status_code, 405)
-        self.get_game_service_mock.execute.assert_not_called()
-        self.create_game_service_mock.execute.assert_not_called()
-        self.join_game_service_mock.execute.assert_not_called()
+        self.get_service.execute.assert_not_called()
+        self.create_service.execute.assert_not_called()
+        self.join_service.execute.assert_not_called()
 
-    def test_head_checks_access_and_returns_no_body_or_cookie(self):
-        self.player_client.set_cookie("wordgame_session", "private-session-token")
+    def test_head_checks_membership_without_returning_the_game(self):
+        self.player_client.set_cookie("wordgame_session", "private-token")
 
-        response = self.player_client.head("/api/games/game-one")
+        response = self.player_client.head("/api/games/game")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data, b"")
         self.assert_private_response(response)
-        self.get_game_service_mock.execute.assert_called_once_with("game-one", "private-session-token")
+        self.get_service.execute.assert_called_once_with("game", "player")
 
-        self.get_game_service_mock.execute.side_effect = GameUnavailable("not_in_game")
+    def test_head_hides_the_game_from_nonmembers(self):
+        self.get_service.execute.side_effect = GameUnavailable("not_in_game")
+
         with self.assertLogs(self.app.logger, level="WARNING"):
-            rejected_response = self.player_client.head("/api/games/game-one")
+            response = self.player_client.head("/api/games/game")
 
-        self.assertEqual(rejected_response.status_code, 404)
-        self.assertEqual(rejected_response.data, b"")
-        self.assert_private_response(rejected_response)
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.data, b"")
+        self.assert_private_response(response)
 
     def test_options_lists_methods_without_invoking_service(self):
-        response = self.player_client.options("/api/games/game-one")
+        response = self.player_client.options("/api/games/game")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(set(response.allow), {"GET", "HEAD", "OPTIONS"})
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertNotIn("Set-Cookie", response.headers)
-        self.get_game_service_mock.execute.assert_not_called()
+        self.get_service.execute.assert_not_called()

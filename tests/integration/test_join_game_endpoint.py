@@ -1,5 +1,4 @@
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 import hashlib
 from pathlib import Path
 import sqlite3
@@ -12,165 +11,202 @@ from startup import create_app
 
 class JoinGameEndpointTests(unittest.TestCase):
     def setUp(self):
-        database_directory = TemporaryDirectory()
-        self.addCleanup(database_directory.cleanup)
-        self.database_path = Path(database_directory.name) / "games.sqlite3"
-        self.environment = {
-            "WORDGAME_DATABASE": str(self.database_path), "WORDGAME_COOKIE_SECURE": "false",
-        }
-        self.app = create_app(self.environment)
-        self.app.config["TESTING"] = True
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.database_path = Path(directory.name) / "games.sqlite3"
+        self.app = create_app({
+            "WORDGAME_DATABASE": str(self.database_path),
+            "WORDGAME_COOKIE_SECURE": "false",
+        })
+        self.app.testing = True
+        self.database = sqlite3.connect(self.database_path, autocommit=True)
+        self.addCleanup(self.database.close)
+
         self.creator_client = self.app.test_client()
         self.joining_client = self.app.test_client()
-        self.created_game = self.creator_client.post("/api/games").get_json()
+        game = self.creator_client.post("/api/games").json
+        self.game_id = game["game_id"]
+        self.invite_code = game["invite_code"]
 
-    def database_snapshot(self):
-        with closing(sqlite3.connect(self.database_path)) as database:
-            return {
-                "sessions": database.execute("SELECT * FROM sessions ORDER BY token_hash").fetchall(),
-                "games": database.execute("SELECT * FROM games ORDER BY id").fetchall(),
-                "seats": database.execute("SELECT * FROM game_seats ORDER BY game_id, seat").fetchall(),
-                "invites": database.execute("SELECT * FROM game_invites ORDER BY invite_hash").fetchall(),
-            }
+    def join(self, client, invite_code):
+        return client.post("/api/games/join", json={"invite_code": invite_code})
 
-    def join_game(self, joining_client, invite_code=None):
-        return joining_client.post(
-            "/api/games/join",
-            json={"invite_code": self.created_game["invite_code"] if invite_code is None else invite_code},
-        )
+    def player_id_for(self, client):
+        token = client.get_cookie("wordgame_session").value
+        token_hash = hashlib.sha256(token.encode()).hexdigest()
+        row = self.database.execute(
+            "SELECT player_id FROM sessions WHERE token_hash = ?", (token_hash,)
+        ).fetchone()
+        return row[0]
 
-    def test_new_visitor_joins_waiting_game(self):
-        creator_token = self.creator_client.get_cookie("wordgame_session").value
+    def expire_session(self, client):
+        player_id = self.player_id_for(client)
+        self.database.execute("UPDATE sessions SET expires_at = 0 WHERE player_id = ?", (player_id,))
 
-        response = self.join_game(self.joining_client)
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_json(), {
-            "game_id": self.created_game["game_id"], "status": "ready", "seat": 2,
-        })
-        joining_token = self.joining_client.get_cookie("wordgame_session").value
-        joining_hash = hashlib.sha256(joining_token.encode()).hexdigest()
-        snapshot = self.database_snapshot()
-        self.assertEqual(len(snapshot["sessions"]), 2)
-        self.assertEqual(snapshot["games"], [(self.created_game["game_id"], "ready")])
-        self.assertEqual(snapshot["seats"], [
-            (self.created_game["game_id"], 1, hashlib.sha256(creator_token.encode()).hexdigest()),
-            (self.created_game["game_id"], 2, joining_hash),
-        ])
-        self.assertEqual(snapshot["invites"], [])
-
-    def test_existing_session_keeps_its_other_game_and_cookie(self):
-        other_game = self.joining_client.post("/api/games").get_json()
-        original_token = self.joining_client.get_cookie("wordgame_session").value
-
-        response = self.join_game(self.joining_client)
+    def test_joiner_gets_seat_two(self):
+        response = self.join(self.joining_client, self.invite_code)
 
         self.assertEqual(response.status_code, 200)
-        self.assertNotIn("Set-Cookie", response.headers)
-        self.assertEqual(self.joining_client.get_cookie("wordgame_session").value, original_token)
-        snapshot = self.database_snapshot()
-        self.assertEqual(len(snapshot["sessions"]), 2)
-        session_hash = hashlib.sha256(original_token.encode()).hexdigest()
-        self.assertIn((other_game["game_id"], 1, session_hash), snapshot["seats"])
-        self.assertIn((self.created_game["game_id"], 2, session_hash), snapshot["seats"])
-        self.assertEqual(len(snapshot["invites"]), 1)
+        self.assertEqual(response.json, {"game_id": self.game_id, "status": "ready", "seat": 2})
 
-    def test_self_join_changes_nothing_and_leaves_invite_usable_by_friend(self):
-        before_join = self.database_snapshot()
+    def test_join_preserves_the_creator_seat(self):
+        creator_id = self.player_id_for(self.creator_client)
 
-        response = self.join_game(self.creator_client)
+        self.join(self.joining_client, self.invite_code)
+
+        seats = self.database.execute("SELECT seat, player_id FROM game_seats ORDER BY seat").fetchall()
+        self.assertEqual(seats, [(1, creator_id), (2, self.player_id_for(self.joining_client))])
+
+    def test_join_keeps_the_players_other_game(self):
+        other_game = self.joining_client.post("/api/games").json
+        player_id = self.player_id_for(self.joining_client)
+
+        self.join(self.joining_client, self.invite_code)
+
+        seats = self.database.execute("SELECT game_id, seat FROM game_seats WHERE player_id = ?", (player_id,))
+        self.assertCountEqual(seats, [(other_game["game_id"], 1), (self.game_id, 2)])
+        self.assertEqual(self.player_id_for(self.joining_client), player_id)
+
+    def test_join_consumes_only_the_invite_used(self):
+        other_game = self.joining_client.post("/api/games").json
+
+        self.join(self.joining_client, self.invite_code)
+
+        invites = self.database.execute("SELECT game_id FROM game_invites").fetchall()
+        self.assertEqual(invites, [(other_game["game_id"],)])
+
+    def test_creator_cannot_join_their_own_game(self):
+        before = self.database_path.read_bytes()
+
+        response = self.join(self.creator_client, self.invite_code)
 
         self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.get_json()["errorCode"], "GI-002")
+        self.assertEqual(response.json["errorCode"], "GI-002")
+        self.assertEqual(self.database_path.read_bytes(), before)
+
+    def test_friend_can_join_after_creator_tried_the_invite(self):
+        self.join(self.creator_client, self.invite_code)
+
+        response = self.join(self.joining_client, self.invite_code)
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_malformed_code_creates_no_player(self):
+        before = self.database_path.read_bytes()
+
+        response = self.join(self.joining_client, "not valid")
+
+        self.assertEqual(response.status_code, 400)
         self.assertNotIn("Set-Cookie", response.headers)
-        self.assertEqual(self.database_snapshot(), before_join)
-        self.assertEqual(self.join_game(self.joining_client).status_code, 200)
+        self.assertEqual(self.database_path.read_bytes(), before)
 
-    def test_unknown_and_invalid_invites_leave_no_session_or_cookie(self):
-        for invite_code, status in (("unknown-invite", 404), ("not valid", 400)):
-            with self.subTest(invite_code=invite_code):
-                before_join = self.database_snapshot()
+    def test_unknown_invite_still_gives_a_new_player_a_session(self):
+        response = self.join(self.joining_client, "unknown")
 
-                response = self.join_game(self.joining_client, invite_code)
+        self.assertEqual(response.status_code, 404)
+        self.assertIn("Set-Cookie", response.headers)
+        self.assertNotEqual(self.player_id_for(self.joining_client), self.player_id_for(self.creator_client))
 
-                self.assertEqual(response.status_code, status)
-                self.assertNotIn("Set-Cookie", response.headers)
-                self.assertIsNone(self.joining_client.get_cookie("wordgame_session"))
-                self.assertEqual(self.database_snapshot(), before_join)
-
-    def test_redeemed_invite_cannot_be_reused_by_joining_player_or_a_third_browser(self):
-        self.assertEqual(self.join_game(self.joining_client).status_code, 200)
-        third_client = self.app.test_client()
-        before_retries = self.database_snapshot()
-
-        repeat_join_response = self.join_game(self.joining_client)
-        third_response = self.join_game(third_client)
-
-        self.assertEqual(repeat_join_response.status_code, 404)
-        self.assertEqual(third_response.status_code, 404)
-        self.assertEqual(repeat_join_response.get_json(), third_response.get_json())
-        self.assertNotIn("Set-Cookie", repeat_join_response.headers)
-        self.assertNotIn("Set-Cookie", third_response.headers)
-        self.assertEqual(self.database_snapshot(), before_retries)
-
-    def test_failed_join_preserves_an_expired_cookie_and_success_replaces_it(self):
-        other_game = self.joining_client.post("/api/games").get_json()
+    def test_unknown_invite_replaces_an_expired_cookie(self):
+        self.joining_client.post("/api/games")
         expired_token = self.joining_client.get_cookie("wordgame_session").value
-        expired_hash = hashlib.sha256(expired_token.encode()).hexdigest()
-        with closing(sqlite3.connect(self.database_path)) as database, database:
-            database.execute("UPDATE sessions SET expires_at = 0 WHERE token_hash = ?", (expired_hash,))
-        before_failure = self.database_snapshot()
+        self.expire_session(self.joining_client)
 
-        failed_response = self.join_game(self.joining_client, "unknown-invite")
+        response = self.join(self.joining_client, "unknown")
 
-        self.assertEqual(failed_response.status_code, 404)
-        self.assertNotIn("Set-Cookie", failed_response.headers)
-        self.assertEqual(self.joining_client.get_cookie("wordgame_session").value, expired_token)
-        self.assertEqual(self.database_snapshot(), before_failure)
-
-        successful_response = self.join_game(self.joining_client)
-
-        self.assertEqual(successful_response.status_code, 200)
+        self.assertEqual(response.status_code, 404)
         self.assertNotEqual(self.joining_client.get_cookie("wordgame_session").value, expired_token)
-        self.assertIn((other_game["game_id"], 1, expired_hash), self.database_snapshot()["seats"])
 
-    def test_late_failure_rolls_back_session_seat_status_and_invite_then_allows_retry(self):
-        with closing(sqlite3.connect(self.database_path)) as database, database:
-            database.execute("""
-                CREATE TRIGGER reject_redemption BEFORE DELETE ON game_invites
-                BEGIN SELECT RAISE(ABORT, 'controlled redemption failure'); END
-            """)
-        before_failure = self.database_snapshot()
+    def test_retry_uses_the_replacement_cookie(self):
+        self.joining_client.post("/api/games")
+        self.expire_session(self.joining_client)
+        self.join(self.joining_client, "unknown")
+        replacement_token = self.joining_client.get_cookie("wordgame_session").value
+
+        response = self.join(self.joining_client, self.invite_code)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("Set-Cookie", response.headers)
+        self.assertEqual(self.joining_client.get_cookie("wordgame_session").value, replacement_token)
+
+    def test_retry_does_not_create_another_player(self):
+        self.join(self.joining_client, "unknown")
+        player_id = self.player_id_for(self.joining_client)
+
+        self.join(self.joining_client, self.invite_code)
+
+        seat_two = self.database.execute("SELECT player_id FROM game_seats WHERE seat = 2").fetchone()
+        self.assertEqual(seat_two, (player_id,))
+        self.assertEqual(self.database.execute("SELECT COUNT(*) FROM players").fetchone()[0], 2)
+        self.assertEqual(self.database.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 2)
+
+    def test_joiner_cannot_reuse_a_redeemed_invite(self):
+        self.join(self.joining_client, self.invite_code)
+        before = self.database_path.read_bytes()
+
+        response = self.join(self.joining_client, self.invite_code)
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json["errorCode"], "GI-001")
+        self.assertNotIn("Set-Cookie", response.headers)
+        self.assertEqual(self.database_path.read_bytes(), before)
+
+    def test_third_browser_cannot_reuse_a_redeemed_invite(self):
+        self.join(self.joining_client, self.invite_code)
+        third_client = self.app.test_client()
+
+        response = self.join(third_client, self.invite_code)
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json["errorCode"], "GI-001")
+        self.assertIn("Set-Cookie", response.headers)
+        self.assertEqual(self.database.execute("SELECT COUNT(*) FROM game_seats").fetchone()[0], 2)
+
+    def block_invite_deletion(self):
+        # Fail the final game write, after the player has already been saved.
+        self.database.execute("""
+            CREATE TRIGGER reject_redemption BEFORE DELETE ON game_invites
+            BEGIN SELECT RAISE(ABORT, 'controlled redemption failure'); END
+        """)
+
+    def test_database_failure_during_join_keeps_the_new_player(self):
+        self.block_invite_deletion()
 
         with self.assertLogs(self.app.logger, level="ERROR"):
-            failed_response = self.join_game(self.joining_client)
+            response = self.join(self.joining_client, self.invite_code)
 
-        self.assertEqual(failed_response.status_code, 500)
-        self.assertEqual(failed_response.get_json()["errorCode"], "ST-002")
-        self.assertNotIn("Set-Cookie", failed_response.headers)
-        self.assertEqual(self.database_snapshot(), before_failure)
-        with closing(sqlite3.connect(self.database_path)) as database, database:
-            database.execute("DROP TRIGGER reject_redemption")
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.json["errorCode"], "ST-002")
+        self.assertIn("Set-Cookie", response.headers)
+        self.assertIsNotNone(self.player_id_for(self.joining_client))
 
-        self.assertEqual(self.join_game(self.joining_client).status_code, 200)
+    def test_player_can_retry_after_the_database_recovers(self):
+        self.block_invite_deletion()
+        with self.assertLogs(self.app.logger, level="ERROR"):
+            self.join(self.joining_client, self.invite_code)
+        original_player = self.player_id_for(self.joining_client)
+        self.database.execute("DROP TRIGGER reject_redemption")
 
-    def test_simultaneous_joiners_get_exactly_one_seat_and_one_new_session(self):
-        start_barrier = Barrier(2)
+        response = self.join(self.joining_client, self.invite_code)
 
-        def submit_join():
-            joining_client = self.app.test_client()
-            start_barrier.wait(timeout=5)
-            response = self.join_game(joining_client)
-            return response.status_code, response.headers.get("Set-Cookie")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.player_id_for(self.joining_client), original_player)
 
-        with ThreadPoolExecutor(max_workers=2) as join_executor:
-            futures = [join_executor.submit(submit_join) for _ in range(2)]
-            results = [future.result(timeout=10) for future in futures]
+    def join_at_same_time(self, start):
+        client = self.app.test_client()
+        start.wait(timeout=5)
+        return self.join(client, self.invite_code)
 
-        self.assertEqual(sorted(status for status, cookie in results), [200, 404])
-        self.assertIsNone(next(cookie for status, cookie in results if status == 404))
-        snapshot = self.database_snapshot()
-        self.assertEqual(len(snapshot["sessions"]), 2)
-        self.assertEqual(len(snapshot["seats"]), 2)
-        self.assertEqual(snapshot["games"], [(self.created_game["game_id"], "ready")])
-        self.assertEqual(snapshot["invites"], [])
+    def test_only_one_browser_can_claim_the_last_seat(self):
+        start = Barrier(2)
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(self.join_at_same_time, start)
+            second = executor.submit(self.join_at_same_time, start)
+            responses = [first.result(timeout=10), second.result(timeout=10)]
+
+        self.assertCountEqual([response.status_code for response in responses], [200, 404])
+        for response in responses:
+            self.assertIn("Set-Cookie", response.headers)
+        self.assertEqual(self.database.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 3)
+        self.assertEqual(self.database.execute("SELECT COUNT(*) FROM game_seats").fetchone()[0], 2)

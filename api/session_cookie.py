@@ -1,18 +1,20 @@
-"""Apply the browser session cookie consistently across game handlers."""
+"""Write a session cookie directly on the response being returned."""
 
 from flask import Response
 
+from application.identity_models import NewSessionCookie
 
-def set_cookie_on_response(
-    response: Response, session_token: str | None, max_age: int, secure_cookies: bool,
-) -> None:
-    """Set the response's session cookie when a token is supplied; otherwise leave it unchanged."""
-    if session_token is not None:
-        response.set_cookie(
-            "wordgame_session", session_token,
-            max_age=max_age,
-            secure=secure_cookies,
-            httponly=True,
-            samesite="Lax",
-            path="/",
-        )
+
+SESSION_COOKIE_NAME = "wordgame_session"
+
+
+def set_cookie_on_response(response: Response, cookie: NewSessionCookie, secure_cookies: bool) -> None:
+    response.set_cookie(
+        SESSION_COOKIE_NAME,
+        cookie.token,
+        max_age=cookie.max_age_seconds,
+        secure=secure_cookies,
+        httponly=True,
+        samesite="Lax",
+        path="/",
+    )

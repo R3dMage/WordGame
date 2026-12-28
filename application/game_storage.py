@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 
-from application.game_models import GameCreation, GameJoin, GameLookupResult, Session
+from application.game_models import GameCreation, GameJoin, GameLookupResult
 
 
 class StorageError(Exception):
@@ -23,11 +23,7 @@ class AlreadyInGame(Exception):
 
 class GameStorage(ABC):
     @abstractmethod
-    def find_session(self, token_hash: str) -> Session | None:
-        """Return a stored session or None; the application decides expiration."""
-
-    @abstractmethod
-    def find_game_for_session(self, game_id: str, session_hash: str) -> GameLookupResult | None:
+    def find_game_for_player(self, game_id: str, player_id: str) -> GameLookupResult | None:
         """Read the game and caller's seat together, without changing stored data.
 
         Return None for a missing game, or a result with seat=None when the game
@@ -37,11 +33,11 @@ class GameStorage(ABC):
 
     @abstractmethod
     def save_creation(self, creation: GameCreation) -> None:
-        """Atomically save the game, invite, creator seat, and optional new session.
+        """Atomically save the game, invite, and creator seat.
 
         Failure must leave all previously stored data unchanged. Implementations
         raise StorageUnavailable for contention, or StorageError otherwise.
-        Raw session credentials and invite codes must never be persisted.
+        Raw invite codes must never be persisted.
         """
 
     @abstractmethod
@@ -49,8 +45,8 @@ class GameStorage(ABC):
         """Return the joined game ID after committing all join changes together.
 
         Check invite availability and membership inside the write transaction.
-        Success saves the optional new session, assigns seat two in a waiting
-        game, marks that game ready, and deletes its outstanding invite.
+        Success assigns seat two in a waiting game, marks that game ready,
+        and deletes its outstanding invite.
         Raise InviteUnavailable for an unknown/used invite or unavailable game,
         or AlreadyInGame for existing membership. These expected rejections and
         any storage failure must leave all previously stored data unchanged.
