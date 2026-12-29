@@ -2,7 +2,8 @@
 __pycache__/
 *.py[cod]
 .env
-.vscode
+.vscode/*
+!.vscode/settings.json
 data/
 /.coverage
 /instance/wordgame.sqlite3
