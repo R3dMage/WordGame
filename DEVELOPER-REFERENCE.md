@@ -192,17 +192,33 @@ origin checks, response caching, and cookie settings. Sessions currently have a
 fixed 90-day lifetime. Continued access after expiry and record cleanup remain
 [open questions](OPEN-QUESTIONS.md#session-expiry-and-continued-access-to-games).
 
-Startup creates new databases at schema version 2. Existing version-1 databases
-are upgraded automatically in a transaction: startup adds `game_invites`, retains
-the existing sessions, games, and seats, then records version 2. Existing games
-are retained without invites; the upgrade does not generate or deliver codes for
-them. Further starts leave version-2 databases unchanged. Other schema versions,
-including archived prototype databases, are not supported.
+### Resetting a development database
 
-Back up an existing database before deploying the upgrade. The version-1
-application cannot open version-2 databases, so reverting the application also
-requires restoring its matching database backup. To inspect the schema version
-in SQLite, run `PRAGMA user_version;`; after a successful upgrade it returns `2`.
+During development and beta testing, WordGame uses
+[one current SQLite schema](infrastructure/sqlite_game_storage.py).
+Startup creates the tables in an empty database. Ordinary restarts reuse
+the existing games, seats, sessions, and invites. WordGame never resets a
+database automatically or checks its schema version.
+
+Recreate the development database whenever the schema changes, including
+when switching back to a branch that expects a different schema. Skipping
+the reset can cause a request to fail later when it uses a missing table
+or column. **A reset discards all saved games, seats, sessions, and invites
+in that database.**
+
+1. Stop the local Flask app or Docker container using the database.
+2. Confirm which file the app uses. Check `WORDGAME_DATABASE` and any Docker
+   mount. The [README](README.md#run-locally-on-windows) uses
+   `data/wordgame-flask.sqlite3` for Flask and `data/wordgame.sqlite3` for
+   local Docker. With no override, Flask uses `instance/wordgame.sqlite3`.
+3. Delete only that local development database file. Keep the data directory.
+4. Restart the updated app. Confirm that it recreates the file and that
+   you can create a new game.
+
+Notify Violet **before merging** a schema change that requires a VPS reset.
+Merges to `main` deploy automatically. Violet handles VPS database deletion
+manually. Revisit the [database policy](WORDGAME-DESIGN.md#development-database-policy)
+before entering production with player data worth preserving.
 
 ## Deployment
 
