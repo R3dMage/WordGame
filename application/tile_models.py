@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Tile:
-    """Each tile has a unique ID within its bag. A blank has no printed letter."""
+    """A tile's ID is stable within its tile set. A blank has no printed letter."""
 
     tile_id: int
     letter: str | None
