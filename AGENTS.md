@@ -35,6 +35,14 @@ the rule even when an ID starts with a digit and contains letters.
 Follow the established collaborative planning and implementation
 process before making changes.
 
+## VPS releases
+
+Pushing or merging to `main` leaves the VPS running its current version.
+Only start a release when Violet explicitly requests one. Check for any
+required database reset since the last deployment, then follow the
+[manual release steps](DEVELOPER-REFERENCE.md#deployment) in GitHub
+Actions under **Release** → **Run workflow** on `main`.
+
 ## Development database policy
 
 All WordGame databases are disposable throughout development and beta
@@ -48,7 +56,8 @@ testing, including the database on the VPS.
 - When an agreed schema change requires a reset, local WordGame development
   databases may be discarded and recreated. Follow the
   [manual reset procedure](DEVELOPER-REFERENCE.md#resetting-a-development-database).
-- Notify Violet of any required VPS reset before merging into `main`,
-  which deploys automatically. Violet handles VPS database deletion manually.
+- Notify Violet before merging a schema change that requires a VPS reset.
+  Coordinate the reset with her before the first release containing that
+  change. Violet handles VPS database deletion manually.
 - Revisit this policy before entering production with player data worth
   preserving.

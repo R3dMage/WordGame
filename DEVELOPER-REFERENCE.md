@@ -216,14 +216,37 @@ in that database.**
    you can create a new game.
 
 Notify Violet **before merging** a schema change that requires a VPS reset.
-Merges to `main` deploy automatically. Violet handles VPS database deletion
-manually. Revisit the [database policy](WORDGAME-DESIGN.md#development-database-policy)
+The current app can keep using its database until Violet is ready for the
+[manual release](#deployment). She stops the old app and deletes the VPS
+database manually so the new version can create it on startup.
+Revisit the [database policy](WORDGAME-DESIGN.md#development-database-policy)
 before entering production with player data worth preserving.
 
 ## Deployment
 
-The release workflow deploys merges to `main`. For local development, see the
-[README](README.md#run-locally-on-windows).
+Pull requests to `main` still run tests and build the image automatically.
+Pushing or merging to `main` does not start a release, publish an image,
+or deploy to the VPS.
+
+### Release the current version of `main` to the VPS
+
+1. Review changes since the last VPS deployment. If a schema change requires
+   a reset, coordinate with Violet and wait for her to confirm the reset is
+   complete before starting the release.
+2. In GitHub, open **Actions** → [**Release**](https://github.com/R3dMage/WordGame/actions/workflows/release.yml)
+   and click **Run workflow**.
+3. Select `main` under **Branch** and click **Run workflow** to start.
+4. Open the run and check that both `publish` and `deploy` succeed.
+
+The [Release workflow](.github/workflows/release.yml) tags the image with
+the value in [VERSION](VERSION) followed by a dot and the workflow run number.
+It publishes the image to GitHub Container Registry and deploys that same
+tag to the VPS. Choosing another branch can still publish an image, but
+only `main` runs the deployment job.
+
+### Environment and setup
+
+For local development, see the [README](README.md#run-locally-on-windows).
 
 For the VPS account, directory ownership, and persistent storage setup, see
 [deployment/README.md](deployment/README.md). Deployment connects as `debian`,
