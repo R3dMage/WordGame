@@ -18,29 +18,14 @@ prefix_rule(
     not_match = [
         "gh project view 3 --owner R3dMage --format json",
         "gh project item-list 2 --owner someone-else --format json",
-    ],
-)
-
-prefix_rule(
-    pattern = [
-        "gh", "project", "item-create", "2", "--owner", "R3dMage",
-        "--format", "json", ["--title", "--body"],
-    ],
-    decision = "allow",
-    justification = "Create draft cards on the WordGame board for an approved batch.",
-    match = [
         "gh project item-create 2 --owner R3dMage --format json --title Example --body Checklist",
-        "gh project item-create 2 --owner R3dMage --format json --body Checklist --title Example",
-    ],
-    not_match = [
-        "gh project item-create 3 --owner R3dMage --format json --title Example",
-        "gh project item-create 2 --owner someone-else --format json --title Example",
         "gh project item-delete 2 --owner R3dMage --id EXAMPLE",
     ],
 )
 
-# GitHub identifies a draft's Status by IDs. Refresh these with project view
-# and field-list if the board, field, or options are replaced.
+# Create issues through the GitHub plugin. GitHub Projects adds them to Backlog.
+# Refresh these IDs with project view and field-list if the board, field,
+# or options are replaced.
 # In PowerShell, single-quote each status option ID as shown in the examples.
 # The quotes belong to the command. The pattern matches the ID alone.
 prefix_rule(

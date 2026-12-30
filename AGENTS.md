@@ -5,12 +5,26 @@ The WordGame backlog is maintained in GitHub Projects.
 - Board: https://github.com/users/R3dMage/projects/2
 - Repository: R3dMage/WordGame
 
-When Violet references a task identifier such as E3.1,
-look up the corresponding card on the board, including drafts.
+When Violet references a task such as E3.1, find its card on the board.
+Use the linked WordGame issue as the source of truth for requirements
+and acceptance criteria. Consult WORDGAME-DESIGN.md for broader context.
 
-Treat the card as the source of truth for the task's requirements
-and acceptance criteria. Consult WORDGAME-DESIGN.md for broader
-architectural context.
+Discuss ideas in chat. For approved tasks, use the GitHub plugin to
+create issues directly in `R3dMage/WordGame` with the task ID first in
+the title and an acceptance checklist in the body. Do not create project
+drafts. Check for an existing issue first and reuse it throughout the task.
+
+- **Backlog** — Verify that the board automatically adds each new issue
+  here. If it is missing, check the project workflows before retrying.
+- **Ready** — Move the issue here when Violet selects it for upcoming work.
+  Planning and read-only review can happen in Backlog or Ready.
+- **In progress** — After Violet approves the scope, move the issue here
+  when you start writing code, even if you write the tests first.
+- **In review** — Move the issue here when the work is ready for review.
+- **Done** — Once Violet accepts the work, close the issue and verify
+  that the card is in Done.
+
+Verify the issue link and status after each move.
 
 For approved card moves in PowerShell, follow the argument order in
 [the GitHub Projects rules](.codex/rules/github-projects.rules). Always
