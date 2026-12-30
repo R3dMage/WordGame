@@ -12,6 +12,12 @@ Treat the card as the source of truth for the task's requirements
 and acceptance criteria. Consult WORDGAME-DESIGN.md for broader
 architectural context.
 
+For approved card moves in PowerShell, follow the argument order in
+[the GitHub Projects rules](.codex/rules/github-projects.rules). Always
+put the literal status option ID in single quotes, as in
+`--single-select-option-id '61e4505c'` for Ready. This lets Codex match
+the rule even when an ID starts with a digit and contains letters.
+
 Follow the established collaborative planning and implementation
 process before making changes.
 

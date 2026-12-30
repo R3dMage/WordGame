@@ -41,6 +41,8 @@ prefix_rule(
 
 # GitHub identifies a draft's Status by IDs. Refresh these with project view
 # and field-list if the board, field, or options are replaced.
+# In PowerShell, single-quote each status option ID as shown in the examples.
+# The quotes belong to the command. The pattern matches the ID alone.
 prefix_rule(
     pattern = [
         "gh", "project", "item-edit",
@@ -58,11 +60,15 @@ prefix_rule(
     decision = "allow",
     justification = "Set a WordGame card's Status to one of the five board columns.",
     match = [
-        "gh project item-edit --project-id PVT_kwHOAQtV3M4Bxd7T --field-id PVTSSF_lAHOAQtV3M4Bxd7TzhvV3Rk --single-select-option-id f75ad846 --id EXAMPLE",
+        "gh project item-edit --project-id PVT_kwHOAQtV3M4Bxd7T --field-id PVTSSF_lAHOAQtV3M4Bxd7TzhvV3Rk --single-select-option-id 'f75ad846' --id EXAMPLE",
+        "gh project item-edit --project-id PVT_kwHOAQtV3M4Bxd7T --field-id PVTSSF_lAHOAQtV3M4Bxd7TzhvV3Rk --single-select-option-id '61e4505c' --id EXAMPLE",
+        "gh project item-edit --project-id PVT_kwHOAQtV3M4Bxd7T --field-id PVTSSF_lAHOAQtV3M4Bxd7TzhvV3Rk --single-select-option-id '47fc9ee4' --id EXAMPLE",
+        "gh project item-edit --project-id PVT_kwHOAQtV3M4Bxd7T --field-id PVTSSF_lAHOAQtV3M4Bxd7TzhvV3Rk --single-select-option-id 'df73e18b' --id EXAMPLE",
+        "gh project item-edit --project-id PVT_kwHOAQtV3M4Bxd7T --field-id PVTSSF_lAHOAQtV3M4Bxd7TzhvV3Rk --single-select-option-id '98236657' --id EXAMPLE",
     ],
     not_match = [
-        "gh project item-edit --project-id PVT_kwHOAQtV3M4Bxd7T --field-id OTHER --single-select-option-id f75ad846 --id EXAMPLE",
-        "gh project item-edit --project-id PVT_kwHOAQtV3M4Bxd7T --field-id PVTSSF_lAHOAQtV3M4Bxd7TzhvV3Rk --single-select-option-id OTHER --id EXAMPLE",
+        "gh project item-edit --project-id PVT_kwHOAQtV3M4Bxd7T --field-id OTHER --single-select-option-id 'f75ad846' --id EXAMPLE",
+        "gh project item-edit --project-id PVT_kwHOAQtV3M4Bxd7T --field-id PVTSSF_lAHOAQtV3M4Bxd7TzhvV3Rk --single-select-option-id 'OTHER' --id EXAMPLE",
         "gh project item-edit --id EXAMPLE --title Changed",
     ],
 )
