@@ -52,6 +52,15 @@ class SqliteGameStorage(GameStorage):
                 game_id TEXT NOT NULL UNIQUE REFERENCES games(id)
             )
         """)
+        database.execute("""
+            CREATE TABLE play_states (
+                game_id TEXT NOT NULL PRIMARY KEY REFERENCES games(id),
+                state_json TEXT NOT NULL,
+                current_seat INTEGER NOT NULL CHECK (current_seat IN (1, 2)),
+                last_activity_at INTEGER NOT NULL,
+                version INTEGER NOT NULL
+            )
+        """)
 
     def find_session(self, token_hash: str) -> Session | None:
         with self._connection() as database:
