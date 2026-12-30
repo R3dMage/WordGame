@@ -20,7 +20,8 @@ When the schema changes, update its single definition in
 [`SqliteGameStorage`](infrastructure/sqlite_game_storage.py) and
 [recreate development databases](DEVELOPER-REFERENCE.md#resetting-a-development-database).
 Notify Violet before merging a change that requires a VPS reset. She handles
-that reset manually. Revisit this policy before keeping production player data.
+the reset manually before the first [VPS release](DEVELOPER-REFERENCE.md#deployment)
+that includes the change. Revisit this policy before keeping production player data.
 
 ## First win — Flask answers through Caddy
 
