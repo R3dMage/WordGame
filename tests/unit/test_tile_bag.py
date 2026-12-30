@@ -1,28 +1,30 @@
 import unittest
 from random import Random
 
+from application.english_tiles import ENGLISH_TILES_BY_ID
 from application.tile_bag import TileBag
 
 
 class TileBagTests(unittest.TestCase):
-    def test_english_tile_counts_and_point_values(self):
+    def test_new_bag_contains_each_shared_tile_once(self):
         bag = TileBag()
-        expected_letters_by_points = {
-            0: [None, None],
-            1: "A" * 9 + "E" * 12 + "I" * 9 + "O" * 8 + "NRT" * 6 + "LSU" * 4,
-            2: "D" * 4 + "G" * 3,
-            3: "BCMP" * 2,
-            4: "FHVWY" * 2,
-            5: "K",
-            8: "JX",
-            10: "QZ",
-        }
 
-        tiles = bag.draw(100)
+        tiles = bag.draw(bag.remaining_count)
 
-        for points, expected_letters in expected_letters_by_points.items():
-            letters = [tile.letter for tile in tiles if tile.points == points]
-            self.assertCountEqual(letters, expected_letters, f"{points}-point tiles")
+        self.assertCountEqual([tile.tile_id for tile in tiles], range(1, 101))
+        for tile in tiles:
+            self.assertIs(tile, ENGLISH_TILES_BY_ID[tile.tile_id])
+
+    def test_shuffling_and_drawing_leave_other_bags_and_the_tile_set_unchanged(self):
+        original_tiles = dict(ENGLISH_TILES_BY_ID)
+        expected_draws = TileBag(Random(1)).draw(100)
+        first_bag = TileBag(Random(1))
+
+        second_bag = TileBag(Random(2))
+        second_bag.draw(7)
+
+        self.assertEqual(first_bag.draw(100), expected_draws)
+        self.assertEqual(ENGLISH_TILES_BY_ID, original_tiles)
 
     def test_drawing_seven_tiles_leaves_ninety_three(self):
         bag = TileBag()
@@ -31,14 +33,6 @@ class TileBagTests(unittest.TestCase):
 
         self.assertEqual(len(rack), 7)
         self.assertEqual(bag.remaining_count, 93)
-
-    def test_each_tile_has_a_distinct_id(self):
-        bag = TileBag()
-
-        tiles = bag.draw(100)
-
-        tile_ids = {tile.tile_id for tile in tiles}
-        self.assertEqual(len(tile_ids), 100)
 
     def test_the_random_seed_controls_the_deal(self):
         original_bag = TileBag(Random(1))
