@@ -40,7 +40,7 @@ class SqliteGameStorage(GameStorage):
         database.execute("""
             CREATE TABLE game_seats (
                 game_id TEXT NOT NULL REFERENCES games(id),
-                seat INTEGER NOT NULL CHECK (seat IN (1, 2)),
+                seat INTEGER NOT NULL CHECK (typeof(seat) = 'integer' AND seat >= 1),
                 session_hash TEXT NOT NULL REFERENCES sessions(token_hash),
                 PRIMARY KEY (game_id, seat),
                 UNIQUE (game_id, session_hash)
@@ -56,7 +56,7 @@ class SqliteGameStorage(GameStorage):
             CREATE TABLE play_states (
                 game_id TEXT NOT NULL PRIMARY KEY REFERENCES games(id),
                 state_json TEXT NOT NULL,
-                current_seat INTEGER NOT NULL CHECK (current_seat IN (1, 2)),
+                current_seat INTEGER NOT NULL CHECK (typeof(current_seat) = 'integer' AND current_seat >= 1),
                 last_activity_at INTEGER NOT NULL,
                 version INTEGER NOT NULL
             )
