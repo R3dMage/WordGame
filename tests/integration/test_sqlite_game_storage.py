@@ -4,9 +4,9 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
-from application.game_models import GameCreation, Session
+from application.game_models import GameCreation, GameLookupResult, Session
 from application.game_storage import StorageError, StorageUnavailable
-from infrastructure.sqlite_game_storage import SqliteGameStorage, UnsupportedSchemaError
+from infrastructure.sqlite_game_storage import SqliteGameStorage
 
 
 class SqliteGameStorageTests(unittest.TestCase):
@@ -29,26 +29,46 @@ class SqliteGameStorageTests(unittest.TestCase):
             sessions = database.execute("SELECT token_hash, expires_at FROM sessions").fetchall()
             games = database.execute("SELECT id, status FROM games").fetchall()
             seats = database.execute("SELECT game_id, seat, session_hash FROM game_seats").fetchall()
+            invites = database.execute("SELECT invite_hash, game_id FROM game_invites").fetchall()
         self.assertEqual(sessions, [("session-hash", 1_700_003_600)])
         self.assertEqual(games, [("game-one", "waiting")])
         self.assertEqual(seats, [("game-one", 1, "session-hash")])
-        with closing(sqlite3.connect(self.database_path)) as database:
-            invites = database.execute("SELECT invite_hash, game_id FROM game_invites").fetchall()
-            schema_version = database.execute("PRAGMA user_version").fetchone()[0]
         self.assertEqual(invites, [("invite-hash", "game-one")])
-        self.assertEqual(schema_version, 2)
 
-    def test_session_can_be_found_after_reopening_storage(self):
+    def test_reopening_storage_preserves_session_game_seat_and_invite(self):
         self.game_storage.save_creation(self.creation)
         reopened_storage = SqliteGameStorage(self.database_path)
         reopened_storage.initialize()
 
         stored_session = reopened_storage.find_session("session-hash")
+        stored_game = reopened_storage.find_game_for_session("game-one", "session-hash")
 
         self.assertEqual(stored_session, self.new_session)
+        self.assertEqual(stored_game, GameLookupResult("game-one", "waiting", 1))
         with closing(sqlite3.connect(self.database_path)) as database:
             invites = database.execute("SELECT invite_hash, game_id FROM game_invites").fetchall()
         self.assertEqual(invites, [("invite-hash", "game-one")])
+
+    def test_initialization_leaves_an_existing_schema_untouched(self):
+        existing_path = self.database_path.with_name("existing.sqlite3")
+        with closing(sqlite3.connect(existing_path)) as database:
+            database.execute("CREATE TABLE notes (text TEXT)")
+        before_startup = existing_path.read_bytes()
+
+        SqliteGameStorage(existing_path).initialize()
+
+        self.assertEqual(existing_path.read_bytes(), before_startup)
+
+    def test_manual_reset_creates_a_fresh_usable_database_on_restart(self):
+        self.game_storage.save_creation(self.creation)
+        self.database_path.unlink()
+
+        reopened_storage = SqliteGameStorage(self.database_path)
+        reopened_storage.initialize()
+
+        self.assertIsNone(reopened_storage.find_session("session-hash"))
+        reopened_storage.save_creation(self.creation)
+        self.assertEqual(reopened_storage.find_session("session-hash"), self.new_session)
 
     def test_unknown_session_returns_none(self):
         stored_session = self.game_storage.find_session("unknown-hash")
@@ -176,113 +196,3 @@ class SqliteGameStorageTests(unittest.TestCase):
             self.game_storage.find_session("session-hash")
 
         self.assertIsInstance(raised_error.exception.__cause__, sqlite3.Error)
-
-    def test_unsupported_schema_preserves_existing_records(self):
-        self.game_storage.save_creation(self.creation)
-        with closing(sqlite3.connect(self.database_path)) as database, database:
-            database.execute("PRAGMA user_version = 3")
-
-        with self.assertRaisesRegex(UnsupportedSchemaError, "Unsupported database schema version: 3"):
-            self.game_storage.initialize()
-
-        with closing(sqlite3.connect(self.database_path)) as database:
-            schema_version = database.execute("PRAGMA user_version").fetchone()[0]
-            sessions = database.execute("SELECT token_hash, expires_at FROM sessions").fetchall()
-            games = database.execute("SELECT id, status FROM games").fetchall()
-            seats = database.execute("SELECT game_id, seat, session_hash FROM game_seats").fetchall()
-        self.assertEqual(schema_version, 3)
-        self.assertEqual(sessions, [("session-hash", 1_700_003_600)])
-        self.assertEqual(games, [("game-one", "waiting")])
-        self.assertEqual(seats, [("game-one", 1, "session-hash")])
-
-
-class SqliteSchemaUpgradeTests(unittest.TestCase):
-    def setUp(self):
-        database_directory = TemporaryDirectory()
-        self.addCleanup(database_directory.cleanup)
-        self.database_path = Path(database_directory.name) / "version-one.sqlite3"
-        self.game_storage = SqliteGameStorage(self.database_path)
-        # This fixture is the version-1 schema, independent of current initialization.
-        with closing(sqlite3.connect(self.database_path)) as database:
-            database.executescript("""
-                CREATE TABLE sessions (
-                    token_hash TEXT PRIMARY KEY,
-                    expires_at INTEGER NOT NULL
-                );
-                CREATE TABLE games (
-                    id TEXT PRIMARY KEY,
-                    status TEXT NOT NULL CHECK (status IN ('waiting', 'ready'))
-                );
-                CREATE TABLE game_seats (
-                    game_id TEXT NOT NULL REFERENCES games(id),
-                    seat INTEGER NOT NULL CHECK (seat IN (1, 2)),
-                    session_hash TEXT NOT NULL REFERENCES sessions(token_hash),
-                    PRIMARY KEY (game_id, seat),
-                    UNIQUE (game_id, session_hash)
-                );
-                PRAGMA user_version = 1;
-            """)
-
-    def test_empty_version_one_database_is_upgraded(self):
-        self.game_storage.initialize()
-
-        with closing(sqlite3.connect(self.database_path)) as database:
-            version = database.execute("PRAGMA user_version").fetchone()[0]
-            invites = database.execute("SELECT invite_hash, game_id FROM game_invites").fetchall()
-            counts = [database.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-                      for table in ("sessions", "games", "game_seats")]
-        self.assertEqual(version, 2)
-        self.assertEqual(invites, [])
-        self.assertEqual(counts, [0, 0, 0])
-
-    def test_upgrade_preserves_existing_data_and_accepts_new_invites(self):
-        with closing(sqlite3.connect(self.database_path)) as database, database:
-            database.execute("INSERT INTO sessions VALUES ('existing-session-hash', 1700003600)")
-            database.execute("INSERT INTO games VALUES ('existing-game', 'waiting')")
-            database.execute("INSERT INTO game_seats VALUES ('existing-game', 1, 'existing-session-hash')")
-
-        self.game_storage.initialize()
-        self.game_storage.initialize()
-
-        with closing(sqlite3.connect(self.database_path)) as database:
-            version = database.execute("PRAGMA user_version").fetchone()[0]
-            sessions = database.execute("SELECT token_hash, expires_at FROM sessions").fetchall()
-            games = database.execute("SELECT id, status FROM games").fetchall()
-            seats = database.execute("SELECT game_id, seat, session_hash FROM game_seats").fetchall()
-            invites = database.execute("SELECT invite_hash, game_id FROM game_invites").fetchall()
-        self.assertEqual(version, 2)
-        self.assertEqual(sessions, [("existing-session-hash", 1_700_003_600)])
-        self.assertEqual(games, [("existing-game", "waiting")])
-        self.assertEqual(seats, [("existing-game", 1, "existing-session-hash")])
-        self.assertEqual(invites, [])
-
-        self.game_storage.save_creation(GameCreation(
-            "new-game", "waiting", 1, "existing-session-hash", None,
-            invite_hash="new-invite-hash",
-        ))
-
-        with closing(sqlite3.connect(self.database_path)) as database:
-            invites = database.execute("SELECT invite_hash, game_id FROM game_invites").fetchall()
-        self.assertEqual(invites, [("new-invite-hash", "new-game")])
-
-    def test_failed_upgrade_keeps_previous_version_and_can_be_retried(self):
-        with closing(sqlite3.connect(self.database_path)) as database, database:
-            database.execute("CREATE VIEW game_invites AS SELECT id FROM games")
-
-        with self.assertRaises(StorageError):
-            self.game_storage.initialize()
-
-        with closing(sqlite3.connect(self.database_path)) as database, database:
-            version = database.execute("PRAGMA user_version").fetchone()[0]
-            tables = database.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
-            ).fetchall()
-            database.execute("DROP VIEW game_invites")
-        self.assertEqual(version, 1)
-        self.assertEqual(tables, [("game_seats",), ("games",), ("sessions",)])
-
-        self.game_storage.initialize()
-
-        with closing(sqlite3.connect(self.database_path)) as database:
-            version = database.execute("PRAGMA user_version").fetchone()[0]
-        self.assertEqual(version, 2)

@@ -8,6 +8,20 @@ The VPS has Docker, Caddy, and Git. DNS for `wordgame.r3dmage.com` points to the
 
 Use Flask for the API, Gunicorn to run Flask in Docker, and SQLite for persistent data. Caddy receives public HTTPS requests and forwards `/api/*` to Gunicorn, keeping the path intact. Publish the container port on the VPS loopback address so Caddy can reach it locally. Mount a writable host directory for SQLite so the database survives container replacement. Keep any required application secrets outside source control. The opaque, database-backed session design below does not require a session-signing key.
 
+## Development database policy
+
+During development and beta testing, local and VPS databases are disposable.
+WordGame creates the current SQLite schema in an empty database and reuses
+existing tables on restart. Games, seats, sessions, and invites survive
+ordinary restarts. Startup never deletes a database, checks a schema version,
+or migrates data.
+
+When the schema changes, update its single definition in
+[`SqliteGameStorage`](infrastructure/sqlite_game_storage.py) and
+[recreate development databases](DEVELOPER-REFERENCE.md#resetting-a-development-database).
+Notify Violet before merging a change that requires a VPS reset. She handles
+that reset manually. Revisit this policy before keeping production player data.
+
 ## First win — Flask answers through Caddy
 
 Implement `GET /api/health` to return HTTP 200 with `{"status":"ok"}`. Verify it locally before wiring Caddy to it. Preserve the existing test response at `/` while adding the API route.
@@ -253,7 +267,7 @@ as implementation defaults.
 | Chunk | Estimate | Result / stopping point |
 | --- | --- | --- |
 | C1. Agree on states and deadlines | 1 hour | Write allowed transitions, who can trigger them, waiting/inactivity limits, and what counts as activity. Decide what an existing waiting/ready game means under the new policy. Reading a page should not automatically keep an abandoned game alive. |
-| C2. Persist lifecycle information | 1-2 hours | Version the SQLite schema for the agreed states, timestamps, and end reason. Migration tests preserve existing games, seats, and invites under the agreed legacy-data policy. |
+| C2. Persist lifecycle information | 1-2 hours | Add the agreed states, timestamps, and end reason to the current SQLite schema. Test that they survive a restart. |
 | C3. Expire waiting games and their invites | 1-2 hours | Enforce the waiting deadline on join and relevant reads/listing. Tests cover just before/at the deadline and a join competing with expiry; a late invite cannot revive the game. |
 | C4. Cancel an unjoined game | 1-2 hours | Add the creator's cancellation action. Its transaction prevents a competing join from both succeeding and leaves the ended game readable. |
 | C5. Resign from a two-player game | 1-2 hours | Add a member-only resignation action and record the agreed outcome. Ended games reject subsequent state-changing game actions. |
@@ -261,7 +275,7 @@ as implementation defaults.
 | C7. Show lifecycle and end actions in the UI | 1-2 hours | Display the reason a game ended, expose cancel/resign where allowed, and keep ended games accessible from the game list. |
 
 Likely files: game models, lifecycle rules/application services, storage contract
-and SQLite migration/transactions, handlers, web assets, and corresponding tests.
+and SQLite transactions, handlers, web assets, and corresponding tests.
 Keep the transition rules independent of HTTP and SQL.
 
 For a small first implementation, consider checking deadlines when games are
@@ -278,12 +292,12 @@ This is a turn-management milestone, not yet a complete playable word game.
 
 | Chunk | Estimate | Result / stopping point |
 | --- | --- | --- |
-| D1. Establish turn state | 1-2 hours | Agree who starts and how joining starts play. Persist the current seat and game version, migrate existing games, and decide the consecutive-pass ending rule. |
+| D1. Establish turn state | 1-2 hours | Agree who starts and how joining starts play. Persist the current seat and game version and decide the consecutive-pass ending rule. |
 | D2. Implement an atomic pass | 1-2 hours | Check membership, playable state, deadline, expected version, and turn order in one transaction. Advance once, update meaningful activity, and implement the agreed pass-ending behavior. Tests include duplicate/competing submissions and terminal games. |
 | D3. Expose pass and turn information | 1-2 hours | Add the pass endpoint and extend game reads. Local API tests show both seats observing the new turn and a stale submission receiving a useful conflict response. Document how clients refresh after a conflict. |
 | D4. Add the Pass button | 1 hour | Show the current turn and update the page after passing. Handle stale state by reading the game again; the server remains responsible for enforcing all rules. |
 
-Likely files: turn rules/service, game models and versioned SQLite storage,
+Likely files: turn rules/service, game models and SQLite storage,
 pass handler and read responses, web assets, and tests. Reuse the lifecycle
 boundaries established in C rather than building a second way to end games.
 
@@ -298,7 +312,7 @@ visual polish can wait. Each row is estimated at **1-2 hours**.
 | --- | --- |
 | E1. Specify the opening-play rules | Choose the dictionary and its distribution/licensing approach, board/premium layout, tile distribution, rack size, blanks, opening placement, scoring, and replenishment rules. Record examples to test. If dictionary investigation exceeds the estimate, stop and re-estimate. |
 | E2. Model the board, tiles, racks, and bag | Add rule-oriented data structures independent of Flask/SQLite, with focused tests of the agreed representation and tile accounting. |
-| E3. Persist the play state | Add a versioned migration and storage for board, racks, bag, and scores. Test preservation of existing games and agree how already-ready games receive their initial play state. |
+| E3. Persist the play state | Store the board, racks, ordered bag, and scores in the current SQLite schema. Verify that play resumes after a restart and agree how to handle a ready game with no saved play state. |
 | E4. Deal tiles and return private views | Initialize play using an injectable source of randomness. Each player sees their own rack, public board/scores, and permitted bag count; responses never expose the opponent's rack or bag order. |
 | E5. Validate opening placements | Test rack ownership, board bounds, distinct cells, a straight contiguous word, the required opening square, and blank assignments. Reject invalid plays without changing the game. |
 | E6. Validate dictionary membership | Connect the chosen dictionary through a small explicit boundary and test accepted/rejected words and agreed normalization. Document how the dictionary is installed and maintained. |
@@ -310,7 +324,7 @@ visual polish can wait. Each row is estimated at **1-2 hours**.
 | E12. Submit and show the opening play | Submit selected placements and refresh board, rack, score, and turn. Show rejected plays without losing track of the server's state. Document the milestone's limit: later connected plays are still next. |
 
 Likely files: a cohesive game-rules area, application play service and dictionary
-boundary, versioned SQLite play-state storage, play handler/read responses, web
+boundary, SQLite play-state storage, play handler/read responses, web
 assets, and unit/storage/API tests. Agree the concrete file plan before E2;
 neither one giant handler nor a speculative general game engine is the goal.
 
@@ -335,9 +349,9 @@ claim. The next useful sitting is **A1: decide what continued access should mean
 Do not wait for all 32 chunks to be fully specified before starting; refine one
 small agreed implementation scope at a time.
 
-Keep versioning SQLite schema changes. Revisit PostgreSQL only if multiple app
-servers or sustained write contention become real constraints. Native clients,
-notifications, and UI polish can be planned when the basic game experience works.
+Revisit PostgreSQL only if multiple app servers or sustained write contention
+become real constraints. Native clients, notifications, and UI polish can be
+planned when the basic game experience works.
 
 ## Working with the project owner
 

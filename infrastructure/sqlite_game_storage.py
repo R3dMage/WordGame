@@ -10,13 +10,7 @@ from application.game_storage import (
 )
 
 
-class UnsupportedSchemaError(RuntimeError):
-    """Startup cannot safely use this database version; existing data is retained."""
-
-
 class SqliteGameStorage(GameStorage):
-    SCHEMA_VERSION = 2
-
     def __init__(self, database_path: str | Path, timeout_seconds: float = 5):
         self.database_path = Path(database_path)
         self.timeout_seconds = timeout_seconds
@@ -24,42 +18,40 @@ class SqliteGameStorage(GameStorage):
     def initialize(self) -> None:
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as database:
+            # SQLite creates a missing file when we connect. Check for an empty
+            # schema inside the transaction so only one worker creates the tables.
             database.execute("BEGIN IMMEDIATE")
-            version = database.execute("PRAGMA user_version").fetchone()[0]
-            if version == self.SCHEMA_VERSION:
-                return
-            if version not in (0, 1):
-                raise UnsupportedSchemaError(f"Unsupported database schema version: {version}")
-            if version == 0:
-                database.execute("""
-                    CREATE TABLE sessions (
-                        token_hash TEXT PRIMARY KEY,
-                        expires_at INTEGER NOT NULL
-                    )
-                """)
-                database.execute("""
-                    CREATE TABLE games (
-                        id TEXT PRIMARY KEY,
-                        status TEXT NOT NULL CHECK (status IN ('waiting', 'ready'))
-                    )
-                """)
-                database.execute("""
-                    CREATE TABLE game_seats (
-                        game_id TEXT NOT NULL REFERENCES games(id),
-                        seat INTEGER NOT NULL CHECK (seat IN (1, 2)),
-                        session_hash TEXT NOT NULL REFERENCES sessions(token_hash),
-                        PRIMARY KEY (game_id, seat),
-                        UNIQUE (game_id, session_hash)
-                    )
-                """)
-            # Version 1 already has the session, game, and seat tables.
-            database.execute("""
-                CREATE TABLE game_invites (
-                    invite_hash TEXT NOT NULL PRIMARY KEY,
-                    game_id TEXT NOT NULL UNIQUE REFERENCES games(id)
-                )
-            """)
-            database.execute("PRAGMA user_version = 2")
+            if database.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone() is None:
+                self._create_tables(database)
+
+    def _create_tables(self, database: sqlite3.Connection) -> None:
+        database.execute("""
+            CREATE TABLE sessions (
+                token_hash TEXT PRIMARY KEY,
+                expires_at INTEGER NOT NULL
+            )
+        """)
+        database.execute("""
+            CREATE TABLE games (
+                id TEXT PRIMARY KEY,
+                status TEXT NOT NULL CHECK (status IN ('waiting', 'ready'))
+            )
+        """)
+        database.execute("""
+            CREATE TABLE game_seats (
+                game_id TEXT NOT NULL REFERENCES games(id),
+                seat INTEGER NOT NULL CHECK (seat IN (1, 2)),
+                session_hash TEXT NOT NULL REFERENCES sessions(token_hash),
+                PRIMARY KEY (game_id, seat),
+                UNIQUE (game_id, session_hash)
+            )
+        """)
+        database.execute("""
+            CREATE TABLE game_invites (
+                invite_hash TEXT NOT NULL PRIMARY KEY,
+                game_id TEXT NOT NULL UNIQUE REFERENCES games(id)
+            )
+        """)
 
     def find_session(self, token_hash: str) -> Session | None:
         with self._connection() as database:
