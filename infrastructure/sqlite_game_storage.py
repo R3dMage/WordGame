@@ -12,6 +12,13 @@ from application.play_state import PlayState
 from infrastructure.play_state_json_adapter import PlayStateJsonAdapter
 
 
+UPDATE_PLAY_STATE: str = """
+    UPDATE play_states
+    SET state_json = ?, current_seat = ?, last_activity_at = ?, version = ?
+    WHERE game_id = ? AND version = ?
+"""
+
+
 class SqliteGameStorage(GameStorage):
     def __init__(self, database_path: str | Path, timeout_seconds: float = 5):
         self.database_path = Path(database_path)
@@ -167,11 +174,7 @@ class SqliteGameStorage(GameStorage):
                 )
             else:
                 result = database.execute(
-                    """
-                    UPDATE play_states
-                    SET state_json = ?, current_seat = ?, last_activity_at = ?, version = ?
-                    WHERE game_id = ? AND version = ?
-                    """,
+                    UPDATE_PLAY_STATE,
                     (state_json, state.current_seat, state.last_activity_at, new_version,
                      game_id, expected_version),
                 )

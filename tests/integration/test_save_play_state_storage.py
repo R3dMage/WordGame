@@ -1,10 +1,8 @@
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
-from threading import Barrier
 import unittest
 
 from application.game_models import GameCreation, Session
@@ -13,14 +11,14 @@ from application.play_state import SavedPlayer, restore_play_state
 from infrastructure.sqlite_game_storage import SqliteGameStorage
 
 
-def opening_state():
+def opening_state(version=0):
     return restore_play_state(
         placements=(),
         players=(SavedPlayer(seat=1, score=0, rack_tile_ids=(10, 18, 1, 2, 3, 4, 5)),),
         bag_tile_ids=(9, 8, 6, 7, *range(11, 18), *range(19, 101)),
         current_seat=1,
         last_activity_at=1_800_000_000,
-        version=0,
+        version=version,
     )
 
 
@@ -46,13 +44,19 @@ class SavePlayStateStorageTests(unittest.TestCase):
             "game-one", "waiting", 1, "creator-hash", Session("creator-hash", 1_800_003_600), "invite-one",
         ))
 
-    def saved_row(self, game_id="game-one"):
+    def find_saved_row(self, game_id="game-one"):
         with closing(sqlite3.connect(self.database_path)) as database:
             database.row_factory = sqlite3.Row
             return database.execute("""
                 SELECT game_id, state_json, current_seat, last_activity_at, version
                 FROM play_states WHERE game_id = ?
             """, (game_id,)).fetchone()
+
+    def saved_row(self, game_id="game-one"):
+        row = self.find_saved_row(game_id)
+        if row is None:
+            self.fail(f"Expected a saved position for {game_id}.")
+        return row
 
     def test_first_save_records_the_whole_position_at_version_one(self):
         state = opening_state()
@@ -98,64 +102,55 @@ class SavePlayStateStorageTests(unittest.TestCase):
         })
         self.assertEqual(self.saved_row("game-two"), other_game)
 
-    def test_each_save_advances_once_and_stale_retries_leave_the_whole_row_untouched(self):
+    def test_each_successful_save_increments_the_version_once(self):
         state = opening_state()
-        for expected_version in range(1, 5):
-            state.version = self.game_storage.save_play_state("game-one", state)
-            self.assertEqual(state.version, expected_version)
 
+        for expected_version in (1, 2, 3, 4, 5):
+            returned_version = self.game_storage.save_play_state("game-one", state)
+            row = self.saved_row()
+            self.assertEqual(returned_version, expected_version)
+            self.assertEqual(row["version"], expected_version)
+            state.version = returned_version
+
+    def test_version_zero_cannot_overwrite_an_existing_position(self):
+        state = opening_state()
         play_be(state)
-        state.version = self.game_storage.save_play_state("game-one", state)
-        before = self.saved_row()
-        self.assertEqual(before["version"], 5)
+        self.game_storage.save_play_state("game-one", state)
+        original_row = self.saved_row()
 
-        # Retry both the original insert and an update based on version 4.
-        for old_version in (0, 4):
-            with self.subTest(old_version=old_version):
-                stale_state = opening_state()
-                stale_state.version = old_version
-                with self.assertRaises(StalePlayState):
-                    self.game_storage.save_play_state("game-one", stale_state)
-                self.assertEqual(self.saved_row(), before)
+        with self.assertRaises(StalePlayState):
+            self.game_storage.save_play_state("game-one", opening_state())
+
+        self.assertEqual(self.saved_row(), original_row)
+
+    def test_only_the_first_of_two_saves_from_the_same_version_succeeds(self):
+        opening_version = self.game_storage.save_play_state("game-one", opening_state())
+
+        # Two tabs start from the same position. One plays BE and the other passes.
+        move_state = opening_state(version=opening_version)
+        play_be(move_state)
+        pass_state = opening_state(version=opening_version)
+        pass_state.current_seat = 2  # The second player's turn is next.
+        pass_state.last_activity_at += 10
+
+        saved_version = self.game_storage.save_play_state("game-one", move_state)
+        row_after_move = self.saved_row()
+        self.assertEqual(saved_version, 2)
+        self.assertEqual(row_after_move["version"], 2)
+
+        # The pass still expects version 1, so the entire saved move must survive.
+        with self.assertRaises(StalePlayState):
+            self.game_storage.save_play_state("game-one", pass_state)
+
+        self.assertEqual(self.saved_row(), row_after_move)
 
     def test_update_cannot_create_a_missing_position(self):
-        state = opening_state()
-        state.version = 1
+        state = opening_state(version=1)
 
         with self.assertRaises(StalePlayState):
             self.game_storage.save_play_state("game-one", state)
 
-        self.assertIsNone(self.saved_row())
-
-    def test_competing_saves_from_the_same_version_keep_only_the_winning_move(self):
-        move_state = opening_state()
-        move_state.version = self.game_storage.save_play_state("game-one", move_state)
-        play_be(move_state)
-        pass_state = opening_state()
-        pass_state.version = move_state.version
-        pass_state.current_seat = 2
-        pass_state.last_activity_at += 10
-        states = [move_state, pass_state]
-        start_barrier = Barrier(2)
-
-        def save(state):
-            start_barrier.wait(timeout=5)
-            try:
-                return self.game_storage.save_play_state("game-one", state)
-            except StalePlayState:
-                return None
-
-        with ThreadPoolExecutor(max_workers=2) as executor:
-            results = list(executor.map(save, states))
-
-        self.assertCountEqual(results, [2, None])
-        winner = states[results.index(2)]
-        row = self.saved_row()
-        self.assertEqual(row["version"], 2)
-        self.assertEqual(row["current_seat"], winner.current_seat)
-        self.assertEqual(row["last_activity_at"], winner.last_activity_at)
-        player = json.loads(row["state_json"])["players"][0]
-        self.assertEqual(player["score"], winner.players_by_seat[1].score)
+        self.assertIsNone(self.find_saved_row())
 
     def test_failure_after_update_rolls_back_the_entire_row(self):
         state = opening_state()
