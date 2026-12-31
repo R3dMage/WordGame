@@ -6,8 +6,10 @@ import sqlite3
 
 from application.game_models import GameCreation, GameJoin, GameLookupResult, Session
 from application.game_storage import (
-    AlreadyInGame, GameStorage, InviteUnavailable, StorageError, StorageUnavailable,
+    AlreadyInGame, GameStorage, InviteUnavailable, StalePlayState, StorageError, StorageUnavailable,
 )
+from application.play_state import PlayState
+from infrastructure.play_state_json_adapter import PlayStateJsonAdapter
 
 
 class SqliteGameStorage(GameStorage):
@@ -145,6 +147,37 @@ class SqliteGameStorage(GameStorage):
             database.execute("UPDATE games SET status = 'ready' WHERE id = ?", (game_id,))
             database.execute("DELETE FROM game_invites WHERE invite_hash = ?", (game_join.invite_hash,))
         return game_id
+
+    def save_play_state(self, game_id: str, state: PlayState) -> int:
+        expected_version = state.version
+        new_version = expected_version + 1
+        state_json = PlayStateJsonAdapter.encode(state)
+
+        # Check the version (or absence of a row) in the write itself so another
+        # save cannot slip between checking the game and changing it.
+        with self._connection() as database:
+            if expected_version == 0:
+                result = database.execute(
+                    """
+                    INSERT INTO play_states (game_id, state_json, current_seat, last_activity_at, version)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(game_id) DO NOTHING
+                    """,
+                    (game_id, state_json, state.current_seat, state.last_activity_at, new_version),
+                )
+            else:
+                result = database.execute(
+                    """
+                    UPDATE play_states
+                    SET state_json = ?, current_seat = ?, last_activity_at = ?, version = ?
+                    WHERE game_id = ? AND version = ?
+                    """,
+                    (state_json, state.current_seat, state.last_activity_at, new_version,
+                     game_id, expected_version),
+                )
+            if result.rowcount == 0:
+                raise StalePlayState()
+        return new_version
 
     @contextmanager
     def _connection(self):
