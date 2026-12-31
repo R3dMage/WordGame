@@ -63,6 +63,15 @@ class GameStorage(ABC):
         """
 
     @abstractmethod
+    def load_play_state(self, game_id: str) -> PlayState | None:
+        """Return the validated position or None if no position has been saved.
+
+        Reading never deals tiles or changes stored data, even for a ready game.
+        Raise StorageUnavailable for contention or StorageError for an invalid
+        saved position or other storage failure.
+        """
+
+    @abstractmethod
     def save_play_state(self, game_id: str, state: PlayState) -> int:
         """Save the whole position atomically and return its committed version.
 

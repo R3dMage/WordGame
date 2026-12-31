@@ -38,3 +38,166 @@ class PlayStateJsonAdapterTests(unittest.TestCase):
             "bag": list(range(100, 7, -1)),
         })
         self.assertEqual(state.bag.remaining_tiles, remaining_tiles)
+
+    def test_decode_places_tile_on_saved_square(self):
+        # Arrange
+        state_json = json.dumps({
+            "board": [{"row": 0, "column": 14, "tile_id": 1}],
+            "players": [{"seat": 1, "score": 0, "rack": []}],
+            "bag": list(range(2, 101)),
+        })
+
+        # Act
+        state = PlayStateJsonAdapter.decode(
+            state_json, current_seat=1, last_activity_at=1_800_000_000, version=1,
+        )
+
+        # Assert
+        self.assertEqual(state.board.tile_at(0, 14).tile_id, 1)
+
+    def test_decode_assigns_scores_by_seat(self):
+        # Arrange
+        saved = play_state_with_all_tiles_in_bag()
+        saved["players"] = [
+            {"seat": 2, "score": 3, "rack": []},
+            {"seat": 1, "score": 8, "rack": []},
+        ]
+        state_json = json.dumps(saved)
+
+        # Act
+        state = PlayStateJsonAdapter.decode(
+            state_json, current_seat=1, last_activity_at=1_800_000_000, version=1,
+        )
+
+        # Assert
+        self.assertEqual(state.players_by_seat[1].score, 8)
+        self.assertEqual(state.players_by_seat[2].score, 3)
+
+    def test_decode_assigns_racks_by_seat(self):
+        # Arrange
+        state_json = json.dumps({
+            "board": [],
+            "players": [
+                {"seat": 2, "score": 0, "rack": [4, 3]},
+                {"seat": 1, "score": 0, "rack": [2, 1]},
+            ],
+            "bag": list(range(5, 101)),
+        })
+
+        # Act
+        state = PlayStateJsonAdapter.decode(
+            state_json, current_seat=1, last_activity_at=1_800_000_000, version=1,
+        )
+
+        # Assert
+        seat_one_rack = state.players_by_seat[1].rack
+        seat_two_rack = state.players_by_seat[2].rack
+        self.assertEqual([tile.tile_id for tile in seat_one_rack.tiles], [2, 1])
+        self.assertEqual([tile.tile_id for tile in seat_two_rack.tiles], [4, 3])
+
+    def test_decode_preserves_bag_order(self):
+        # Arrange
+        saved = play_state_with_all_tiles_in_bag()
+        saved["bag"] = list(range(100, 0, -1))
+        state_json = json.dumps(saved)
+
+        # Act
+        state = PlayStateJsonAdapter.decode(
+            state_json, current_seat=1, last_activity_at=1_800_000_000, version=1,
+        )
+
+        # Assert
+        tile_ids = [tile.tile_id for tile in state.bag.remaining_tiles]
+        self.assertEqual(tile_ids, saved["bag"])
+
+    def test_decode_rejects_duplicate_seats(self):
+        # Arrange
+        saved = play_state_with_all_tiles_in_bag()
+        saved["players"].append({"seat": 1, "score": 8, "rack": []})
+        state_json = json.dumps(saved)
+
+        # Act and assert
+        with self.assertRaisesRegex(ValueError, "Duplicate seat"):
+            PlayStateJsonAdapter.decode(
+                state_json, current_seat=1, last_activity_at=1_800_000_000, version=1,
+            )
+
+    def test_decode_rejects_board_stored_as_a_json_object(self):
+        # Arrange
+        saved = play_state_with_all_tiles_in_bag()
+        saved["board"] = {}
+        state_json = json.dumps(saved)
+
+        # Act and assert
+        with self.assertRaises(ValueError):
+            PlayStateJsonAdapter.decode(
+                state_json, current_seat=1, last_activity_at=1_800_000_000, version=1,
+            )
+
+    def test_decode_rejects_null_board_entry(self):
+        # Arrange
+        saved = play_state_with_all_tiles_in_bag()
+        saved["board"] = [None]
+        state_json = json.dumps(saved)
+
+        # Act and assert
+        with self.assertRaises(ValueError):
+            PlayStateJsonAdapter.decode(
+                state_json, current_seat=1, last_activity_at=1_800_000_000, version=1,
+            )
+
+    def test_decode_rejects_player_without_score(self):
+        # Arrange
+        saved = play_state_with_all_tiles_in_bag()
+        del saved["players"][0]["score"]
+        state_json = json.dumps(saved)
+
+        # Act and assert
+        with self.assertRaises(ValueError):
+            PlayStateJsonAdapter.decode(
+                state_json, current_seat=1, last_activity_at=1_800_000_000, version=1,
+            )
+
+    def test_decode_rejects_boolean_score(self):
+        # Arrange
+        saved = play_state_with_all_tiles_in_bag()
+        saved["players"][0]["score"] = True
+        state_json = json.dumps(saved)
+
+        # Act and assert
+        with self.assertRaises(ValueError):
+            PlayStateJsonAdapter.decode(
+                state_json, current_seat=1, last_activity_at=1_800_000_000, version=1,
+            )
+
+    def test_decode_rejects_score_stored_as_text(self):
+        # Arrange
+        saved = play_state_with_all_tiles_in_bag()
+        saved["players"][0]["score"] = "8"
+        state_json = json.dumps(saved)
+
+        # Act and assert
+        with self.assertRaises(ValueError):
+            PlayStateJsonAdapter.decode(
+                state_json, current_seat=1, last_activity_at=1_800_000_000, version=1,
+            )
+
+    def test_decode_rejects_rack_stored_as_text(self):
+        # Arrange
+        saved = play_state_with_all_tiles_in_bag()
+        saved["players"][0]["rack"] = ""
+        state_json = json.dumps(saved)
+
+        # Act and assert
+        with self.assertRaises(ValueError):
+            PlayStateJsonAdapter.decode(
+                state_json, current_seat=1, last_activity_at=1_800_000_000, version=1,
+            )
+
+
+def play_state_with_all_tiles_in_bag():
+    return {
+        "board": [],
+        "players": [{"seat": 1, "score": 0, "rack": []}],
+        "bag": list(range(1, 101)),
+    }

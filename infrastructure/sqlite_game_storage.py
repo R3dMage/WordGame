@@ -155,6 +155,34 @@ class SqliteGameStorage(GameStorage):
             database.execute("DELETE FROM game_invites WHERE invite_hash = ?", (game_join.invite_hash,))
         return game_id
 
+    def load_play_state(self, game_id: str) -> PlayState | None:
+        with self._connection() as database:
+            row = database.execute(
+                """
+                SELECT state_json, current_seat, last_activity_at, version
+                FROM play_states WHERE game_id = ?
+                """,
+                (game_id,),
+            ).fetchone()
+        if row is None:
+            return None
+
+        # SQLite can store values of other types in TEXT and INTEGER columns.
+        if not isinstance(row["state_json"], str) or type(row["last_activity_at"]) is not int:
+            raise StorageError("Invalid saved play state data.")
+        if type(row["version"]) is not int or row["version"] < 1:
+            raise StorageError("Invalid saved play state version.")
+
+        try:
+            return PlayStateJsonAdapter.decode(
+                row["state_json"],
+                current_seat=row["current_seat"],
+                last_activity_at=row["last_activity_at"],
+                version=row["version"],
+            )
+        except ValueError as error:
+            raise StorageError("Invalid saved play state.") from error
+
     def save_play_state(self, game_id: str, state: PlayState) -> int:
         expected_version = state.version
         new_version = expected_version + 1
@@ -196,6 +224,8 @@ class SqliteGameStorage(GameStorage):
                 with database:
                     yield database
         except sqlite3.Error as error:
-            if error.sqlite_errorname.startswith(("SQLITE_BUSY", "SQLITE_LOCKED")):
+            # Errors raised by Python while decoding a row have no SQLite error name.
+            error_name = getattr(error, "sqlite_errorname", "")
+            if error_name.startswith(("SQLITE_BUSY", "SQLITE_LOCKED")):
                 raise StorageUnavailable("Game storage is busy") from error
             raise StorageError("Game storage operation failed") from error
