@@ -38,13 +38,13 @@ class SqliteGameStorage(GameStorage):
             CREATE TABLE sessions (
                 token_hash TEXT PRIMARY KEY,
                 expires_at INTEGER NOT NULL
-            )
+            ) STRICT
         """)
         database.execute("""
             CREATE TABLE games (
                 id TEXT PRIMARY KEY,
                 status TEXT NOT NULL CHECK (status IN ('waiting', 'ready'))
-            )
+            ) STRICT
         """)
         database.execute("""
             CREATE TABLE game_seats (
@@ -53,13 +53,13 @@ class SqliteGameStorage(GameStorage):
                 session_hash TEXT NOT NULL REFERENCES sessions(token_hash),
                 PRIMARY KEY (game_id, seat),
                 UNIQUE (game_id, session_hash)
-            )
+            ) STRICT
         """)
         database.execute("""
             CREATE TABLE game_invites (
                 invite_hash TEXT NOT NULL PRIMARY KEY,
                 game_id TEXT NOT NULL UNIQUE REFERENCES games(id)
-            )
+            ) STRICT
         """)
         database.execute("""
             CREATE TABLE play_states (
@@ -68,7 +68,7 @@ class SqliteGameStorage(GameStorage):
                 current_seat INTEGER NOT NULL CHECK (typeof(current_seat) = 'integer' AND current_seat >= 1),
                 last_activity_at INTEGER NOT NULL,
                 version INTEGER NOT NULL
-            )
+            ) STRICT
         """)
 
     def find_session(self, token_hash: str) -> Session | None:
