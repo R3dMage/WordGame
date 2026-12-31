@@ -5,7 +5,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
-from application.game_models import GameCreation, Session
+from application.game_models import GameCreation
 from application.game_storage import StalePlayState, StorageError
 from application.play_state import SavedPlayer, restore_play_state
 from infrastructure.sqlite_game_storage import SqliteGameStorage
@@ -40,9 +40,9 @@ class SavePlayStateStorageTests(unittest.TestCase):
         self.database_path = Path(database_directory.name) / "games.sqlite3"
         self.game_storage = SqliteGameStorage(self.database_path)
         self.game_storage.initialize()
-        self.game_storage.save_creation(GameCreation(
-            "game-one", "waiting", 1, "creator-hash", Session("creator-hash", 1_800_003_600), "invite-one",
-        ))
+        with closing(sqlite3.connect(self.database_path, autocommit=True)) as database:
+            database.execute("INSERT INTO players (id) VALUES ('creator')")
+        self.game_storage.save_creation(GameCreation("game-one", "waiting", 1, "creator", "invite-one"))
 
     def find_saved_row(self, game_id="game-one"):
         with closing(sqlite3.connect(self.database_path)) as database:
@@ -76,9 +76,7 @@ class SavePlayStateStorageTests(unittest.TestCase):
         })
 
     def test_update_changes_the_whole_position_only_for_the_selected_game(self):
-        self.game_storage.save_creation(GameCreation(
-            "game-two", "waiting", 1, "creator-hash", None, "invite-two",
-        ))
+        self.game_storage.save_creation(GameCreation("game-two", "waiting", 1, "creator", "invite-two"))
         self.game_storage.save_play_state("game-two", opening_state())
         other_game = self.saved_row("game-two")
         state = opening_state()

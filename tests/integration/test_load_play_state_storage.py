@@ -5,7 +5,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
-from application.game_models import GameCreation, GameJoin, Session
+from application.game_models import GameCreation, GameJoin
 from application.game_storage import StorageError
 from application.play_state import SavedPlacement, SavedPlayer, restore_play_state
 from infrastructure.sqlite_game_storage import SqliteGameStorage
@@ -18,6 +18,8 @@ class LoadPlayStateStorageTests(unittest.TestCase):
         self.database_path = Path(database_directory.name) / "games.sqlite3"
         self.game_storage = SqliteGameStorage(self.database_path)
         self.game_storage.initialize()
+        with closing(sqlite3.connect(self.database_path, autocommit=True)) as database:
+            database.execute("INSERT INTO players (id) VALUES ('creator'), ('joiner')")
 
     def test_load_ready_game_returns_saved_play_state(self):
         # Arrange
@@ -121,24 +123,20 @@ class LoadPlayStateStorageTests(unittest.TestCase):
         self.assertEqual(self.read_play_state_row(game_id), saved_row)
 
     def create_waiting_game(self, game_id="game-one"):
-        creator_session = Session(f"creator-{game_id}", 1_800_003_600)
         self.game_storage.save_creation(GameCreation(
             game_id=game_id,
             status="waiting",
             seat=1,
-            session_hash=creator_session.token_hash,
-            new_session=creator_session,
+            player_id="creator",
             invite_hash=f"invite-{game_id}",
         ))
         return game_id
 
     def create_ready_game(self, game_id="game-one"):
         self.create_waiting_game(game_id)
-        joining_session = Session(f"joining-{game_id}", 1_800_003_600)
         self.game_storage.redeem_invite(GameJoin(
             invite_hash=f"invite-{game_id}",
-            session_hash=joining_session.token_hash,
-            new_session=joining_session,
+            player_id="joiner",
         ))
         return game_id
 

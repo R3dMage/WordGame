@@ -1,4 +1,4 @@
-"""Explicit contracts for environmental values used during game creation."""
+"""Time and identifier contracts for game and player creation."""
 
 from abc import ABC, abstractmethod
 
@@ -10,6 +10,10 @@ class Clock(ABC):
 
 
 class IdentifierGenerator(ABC):
+    @abstractmethod
+    def new_player_id(self) -> str:
+        """Return a unique player identifier independent of any session."""
+
     @abstractmethod
     def new_game_id(self) -> str:
         """Return a unique public game identifier."""

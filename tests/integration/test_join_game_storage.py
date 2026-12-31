@@ -4,59 +4,94 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
-from application.game_models import GameCreation, GameJoin, Session
-from application.game_storage import InviteUnavailable, StorageError, StorageUnavailable
+from application.game_models import GameCreation, GameJoin
+from application.game_storage import AlreadyInGame, InviteUnavailable, StorageError, StorageUnavailable
 from infrastructure.sqlite_game_storage import SqliteGameStorage
 
 
 class JoinGameStorageTests(unittest.TestCase):
     def setUp(self):
-        database_directory = TemporaryDirectory()
-        self.addCleanup(database_directory.cleanup)
-        self.database_path = Path(database_directory.name) / "games.sqlite3"
-        self.game_storage = SqliteGameStorage(self.database_path, timeout_seconds=0)
-        self.game_storage.initialize()
-        self.game_storage.save_creation(GameCreation(
-            "invited-game", "waiting", 1, "creator-hash", Session("creator-hash", 1_700_003_600), "invite-hash"
-        ))
-        self.game_join = GameJoin("invite-hash", "joining-hash", Session("joining-hash", 1_700_003_600))
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.database_path = Path(directory.name) / "games.sqlite3"
+        self.storage = SqliteGameStorage(self.database_path, timeout_seconds=0)
+        self.storage.initialize()
+        self.database = sqlite3.connect(self.database_path, autocommit=True)
+        self.addCleanup(self.database.close)
+        self.database.execute("PRAGMA foreign_keys = ON")
+        self.database.execute("INSERT INTO players (id) VALUES ('creator'), ('joiner'), ('friend')")
+        self.storage.save_creation(GameCreation("game", "waiting", 1, "creator", "invite-hash"))
+        self.join = GameJoin("invite-hash", "joiner")
 
-    def test_busy_database_reports_retryable_failure_without_saving_session(self):
-        with closing(sqlite3.connect(self.database_path)) as locked_database:
-            locked_database.execute("BEGIN IMMEDIATE")
+    def test_join_makes_the_game_ready(self):
+        game_id = self.storage.redeem_invite(self.join)
 
-            with self.assertRaises(StorageUnavailable):
-                self.game_storage.redeem_invite(self.game_join)
+        self.assertEqual(game_id, "game")
+        self.assertEqual(self.database.execute("SELECT status FROM games").fetchone(), ("ready",))
+        self.assertEqual(self.database.execute("SELECT * FROM game_invites").fetchall(), [])
 
-        self.assertIsNone(self.game_storage.find_session("joining-hash"))
-        self.assertEqual(self.game_storage.redeem_invite(self.game_join), "invited-game")
+    def test_creator_cannot_take_both_seats(self):
+        self_join = GameJoin("invite-hash", "creator")
 
-    def test_ready_game_or_occupied_second_seat_cannot_be_joined_even_with_an_invite(self):
-        for unavailable_reason in ("ready", "occupied"):
-            with self.subTest(unavailable_reason=unavailable_reason):
-                with closing(sqlite3.connect(self.database_path)) as database, database:
-                    if unavailable_reason == "ready":
-                        database.execute("UPDATE games SET status = 'ready'")
-                    else:
-                        database.execute("UPDATE games SET status = 'waiting'")
-                        database.execute("INSERT INTO sessions VALUES ('creator-hash-2', 1700003600)")
-                        database.execute("INSERT INTO game_seats VALUES ('invited-game', 2, 'creator-hash-2')")
-                    before = database.execute("SELECT * FROM game_invites").fetchall()
+        with self.assertRaises(AlreadyInGame):
+            self.storage.redeem_invite(self_join)
 
-                with self.assertRaises(InviteUnavailable):
-                    self.game_storage.redeem_invite(self.game_join)
+    def test_ready_game_rejects_an_outstanding_invite(self):
+        self.database.execute("UPDATE games SET status = 'ready'")
+        before = self.database_path.read_bytes()
 
-                self.assertIsNone(self.game_storage.find_session("joining-hash"))
-                with closing(sqlite3.connect(self.database_path)) as database:
-                    self.assertEqual(database.execute("SELECT * FROM game_invites").fetchall(), before)
+        with self.assertRaises(InviteUnavailable):
+            self.storage.redeem_invite(self.join)
 
-    def test_missing_joiner_session_rolls_back_and_keeps_invite(self):
-        invalid_join = GameJoin("invite-hash", "missing-session", None)
+        self.assertEqual(self.database_path.read_bytes(), before)
+
+    def test_occupied_seat_cannot_be_reassigned(self):
+        self.database.execute("INSERT INTO game_seats VALUES ('game', 2, 'friend')")
+        before = self.database_path.read_bytes()
+
+        with self.assertRaises(InviteUnavailable):
+            self.storage.redeem_invite(self.join)
+
+        self.assertEqual(self.database_path.read_bytes(), before)
+
+    def test_missing_player_leaves_the_invite_intact(self):
+        invalid_join = GameJoin("invite-hash", "missing-player")
+        before = self.database_path.read_bytes()
 
         with self.assertRaises(StorageError):
-            self.game_storage.redeem_invite(invalid_join)
+            self.storage.redeem_invite(invalid_join)
 
+        self.assertEqual(self.database_path.read_bytes(), before)
+
+    def test_busy_database_leaves_the_invite_available(self):
         with closing(sqlite3.connect(self.database_path)) as database:
-            self.assertEqual(database.execute("SELECT status FROM games").fetchone()[0], "waiting")
-            self.assertEqual(database.execute("SELECT seat FROM game_seats").fetchall(), [(1,)])
-            self.assertEqual(database.execute("SELECT invite_hash FROM game_invites").fetchall(), [("invite-hash",)])
+            database.execute("BEGIN IMMEDIATE")
+
+            with self.assertRaises(StorageUnavailable):
+                self.storage.redeem_invite(self.join)
+
+        invites = self.database.execute("SELECT invite_hash FROM game_invites").fetchall()
+        self.assertEqual(invites, [("invite-hash",)])
+
+    def test_failed_invite_deletion_rolls_back_the_entire_join(self):
+        # Deleting the invite is the last step, after assigning the seat and changing the status.
+        self.database.execute("""
+            CREATE TRIGGER reject_redemption BEFORE DELETE ON game_invites
+            BEGIN SELECT RAISE(ABORT, 'controlled redemption failure'); END
+        """)
+        before = self.database_path.read_bytes()
+
+        with self.assertRaises(StorageError):
+            self.storage.redeem_invite(self.join)
+
+        self.assertEqual(self.database_path.read_bytes(), before)
+
+    def test_join_can_be_retried_after_storage_recovers(self):
+        with closing(sqlite3.connect(self.database_path)) as database:
+            database.execute("BEGIN IMMEDIATE")
+            with self.assertRaises(StorageUnavailable):
+                self.storage.redeem_invite(self.join)
+
+        game_id = self.storage.redeem_invite(self.join)
+
+        self.assertEqual(game_id, "game")

@@ -17,6 +17,16 @@ class SystemDependencyTests(unittest.TestCase):
         self.assertGreaterEqual(current_time, before)
         self.assertLessEqual(current_time, after)
 
+    def test_player_identifiers_are_distinct_version_four_uuids(self):
+        identifier_generator = SystemIdentifierGenerator()
+
+        first_id = identifier_generator.new_player_id()
+        second_id = identifier_generator.new_player_id()
+
+        self.assertEqual(UUID(first_id).version, 4)
+        self.assertEqual(UUID(second_id).version, 4)
+        self.assertNotEqual(first_id, second_id)
+
     def test_game_identifier_is_a_version_four_uuid(self):
         identifier_generator = SystemIdentifierGenerator()
 

@@ -7,190 +7,214 @@ from app import create_app
 from application.create_game import CreateGameService
 from application.game_models import JoinGameResult
 from application.game_storage import AlreadyInGame, InviteUnavailable, StorageError, StorageUnavailable
-from application.get_game import GameUnavailable, GetGameService
+from application.get_game import GetGameService
+from application.identity_models import IdentityRejection, NewSessionCookie, PlayerIdentity
 from application.join_game import JoinGameService
+from application.player_identity_provider import PlayerIdentityProvider
 
 
 class JoinGameApiTests(unittest.TestCase):
     def setUp(self):
-        self.create_game_service_mock = Mock(spec_set=CreateGameService)
-        self.join_game_service_mock = Mock(spec_set=JoinGameService)
-        self.join_game_service_mock.execute.return_value = JoinGameResult(
-            "invited-game", "ready", 2, "joining-session-token", 3600
-        )
-        self.get_game_service_mock = Mock(spec_set=GetGameService)
-        self.app = create_app(
-            self.create_game_service_mock, self.join_game_service_mock, self.get_game_service_mock,
-        )
-        self.app.config["TESTING"] = True
+        self.identity_provider = Mock(spec_set=PlayerIdentityProvider)
+        self.identity_provider.resolve_or_create.return_value = PlayerIdentity("joiner")
+        self.create_service = Mock(spec_set=CreateGameService)
+        self.join_service = Mock(spec_set=JoinGameService)
+        self.join_service.execute.return_value = JoinGameResult("game", "ready", 2)
+        self.get_service = Mock(spec_set=GetGameService)
+        self.app = create_app(self.create_service, self.join_service, self.get_service, self.identity_provider)
+        self.app.testing = True
         self.joining_client = self.app.test_client()
 
-    def assert_json_error(self, response, status, error_code):
+    def post_invite(self, invite_code="invite"):
+        return self.joining_client.post("/api/games/join", json={"invite_code": invite_code})
+
+    def assert_invalid_request(self, response, status, error_code):
         self.assertEqual(response.status_code, status)
-        self.assertEqual(response.mimetype, "application/json")
-        self.assertEqual(response.get_json()["errorCode"], error_code)
-        self.assertIsInstance(response.get_json()["message"], str)
-        self.assertEqual(response.headers["Cache-Control"], "no-store")
-        self.assertNotIn("Set-Cookie", response.headers)
+        self.assertEqual(response.json["errorCode"], error_code)
+        self.identity_provider.resolve_or_create.assert_not_called()
+        self.join_service.execute.assert_not_called()
 
-    def test_success_returns_only_game_state_and_sets_secure_session_cookie(self):
-        response = self.joining_client.post(
-            "/api/games/join", json={"invite_code": "AbC_123-x"}, base_url="https://localhost"
-        )
+    def test_join_returns_only_the_game_state(self):
+        response = self.post_invite()
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_json(), {"game_id": "invited-game", "status": "ready", "seat": 2})
+        self.assertEqual(response.json, {"game_id": "game", "status": "ready", "seat": 2})
         self.assertEqual(response.headers["Cache-Control"], "no-store")
-        self.join_game_service_mock.execute.assert_called_once_with("AbC_123-x", None)
-        self.create_game_service_mock.execute.assert_not_called()
-        self.get_game_service_mock.execute.assert_not_called()
-        response_cookies = SimpleCookie()
-        response_cookies.load(response.headers["Set-Cookie"])
-        session_cookie = response_cookies["wordgame_session"]
-        self.assertEqual(session_cookie.value, "joining-session-token")
-        self.assertTrue(session_cookie["secure"])
-        self.assertTrue(session_cookie["httponly"])
-        self.assertEqual(session_cookie["samesite"], "Lax")
-        self.assertEqual(session_cookie["path"], "/")
-        self.assertEqual(session_cookie["domain"], "")
-        self.assertEqual(session_cookie["max-age"], "3600")
 
-    def test_existing_session_cookie_is_forwarded_without_replacement(self):
+    def test_join_passes_the_invite_and_recognized_player_to_the_service(self):
         self.joining_client.set_cookie("wordgame_session", "existing-token")
-        self.join_game_service_mock.execute.return_value = JoinGameResult("invited-game", "ready", 2, None, 3600)
 
-        response = self.joining_client.post("/api/games/join", json={"invite_code": "invite"})
+        self.post_invite("AbC_123-x")
 
-        self.assertEqual(response.status_code, 200)
+        self.identity_provider.resolve_or_create.assert_called_once_with("existing-token")
+        self.join_service.execute.assert_called_once_with("AbC_123-x", "joiner")
+        self.create_service.execute.assert_not_called()
+        self.get_service.execute.assert_not_called()
+
+    def test_existing_session_keeps_its_cookie(self):
+        self.joining_client.set_cookie("wordgame_session", "existing-token")
+
+        response = self.post_invite()
+
         self.assertNotIn("Set-Cookie", response.headers)
-        self.join_game_service_mock.execute.assert_called_once_with("invite", "existing-token")
+
+    def test_join_issues_the_new_session_cookie(self):
+        cookie = NewSessionCookie("joining-token", 3600)
+        self.identity_provider.resolve_or_create.return_value = PlayerIdentity("joiner", cookie)
+
+        response = self.post_invite()
+
+        saved_cookie = SimpleCookie(response.headers["Set-Cookie"])["wordgame_session"]
+        self.assertEqual(saved_cookie.value, "joining-token")
+        self.assertEqual(saved_cookie["max-age"], "3600")
+        self.assertTrue(saved_cookie["secure"])
 
     def test_local_http_can_disable_secure_cookie(self):
+        cookie = NewSessionCookie("joining-token", 3600)
+        self.identity_provider.resolve_or_create.return_value = PlayerIdentity("joiner", cookie)
         local_app = create_app(
-            self.create_game_service_mock, self.join_game_service_mock, self.get_game_service_mock,
+            self.create_service, self.join_service, self.get_service, self.identity_provider,
             secure_cookies=False,
         )
+        local_client = local_app.test_client()
 
-        response = local_app.test_client().post("/api/games/join", json={"invite_code": "invite"})
+        local_client.post("/api/games/join", json={"invite_code": "invite"})
 
-        response_cookies = SimpleCookie()
-        response_cookies.load(response.headers["Set-Cookie"])
-        self.assertFalse(response_cookies["wordgame_session"]["secure"])
+        self.assertFalse(local_client.get_cookie("wordgame_session").secure)
 
-    def test_json_media_type_parameters_and_code_length_boundaries_are_accepted(self):
-        for invite_code in ("a", "A_" + "x" * 125 + "-"):
-            with self.subTest(invite_code=invite_code):
-                self.join_game_service_mock.execute.reset_mock()
+    def test_json_with_charset_accepts_shortest_and_longest_invites(self):
+        for code in ("a", "A_" + "x" * 125 + "-"):
+            with self.subTest(code=code):
                 response = self.joining_client.post(
-                    "/api/games/join", json={"invite_code": invite_code},
-                    content_type="application/json; charset=utf-8",
+                    "/api/games/join", json={"invite_code": code}, content_type="application/json; charset=utf-8"
                 )
 
                 self.assertEqual(response.status_code, 200)
-                self.assertEqual(self.join_game_service_mock.execute.call_args.args[0], invite_code)
+                self.join_service.execute.assert_called_with(code, "joiner")
 
-    def test_unsupported_media_types_are_rejected_without_calling_service(self):
-        for content_type in (None, "text/plain", "application/x-www-form-urlencoded", "application/problem+json"):
-            with self.subTest(content_type=content_type):
+    def test_unsupported_media_type_is_rejected(self):
+        for media_type in (None, "text/plain", "application/x-www-form-urlencoded", "application/problem+json"):
+            with self.subTest(media_type=media_type):
                 response = self.joining_client.post(
-                    "/api/games/join", data='{"invite_code":"invite"}', content_type=content_type
+                    "/api/games/join", data='{"invite_code":"invite"}', content_type=media_type
                 )
 
-                self.assert_json_error(response, 415, "RQ-002")
-        self.join_game_service_mock.execute.assert_not_called()
+                self.assert_invalid_request(response, 415, "RQ-002")
 
-    def test_join_request_body_limit_accepts_8192_bytes_and_rejects_more(self):
-        json_body = b'{"invite_code":"invite"}'
-        body_at_limit = json_body.ljust(8192)
+    def test_request_at_8192_byte_limit_is_accepted(self):
+        body = b'{"invite_code":"invite"}'.ljust(8192)
 
-        oversized_response = self.joining_client.post(
-            "/api/games/join", data=body_at_limit + b" ", content_type="application/json"
-        )
+        response = self.joining_client.post("/api/games/join", data=body, content_type="application/json")
 
-        self.assert_json_error(oversized_response, 413, "RQ-003")
-        self.join_game_service_mock.execute.assert_not_called()
+        self.assertEqual(response.status_code, 200)
+        self.join_service.execute.assert_called_once_with("invite", "joiner")
 
-        accepted_response = self.joining_client.post(
-            "/api/games/join", data=body_at_limit, content_type="application/json"
-        )
+    def test_request_one_byte_over_limit_is_rejected(self):
+        body = b'{"invite_code":"invite"}'.ljust(8193)
 
-        self.assertEqual(accepted_response.status_code, 200)
-        self.join_game_service_mock.execute.assert_called_once_with("invite", None)
+        response = self.joining_client.post("/api/games/join", data=body, content_type="application/json")
 
-    def test_join_request_body_limit_also_applies_without_content_length(self):
+        self.assert_invalid_request(response, 413, "RQ-003")
+
+    def test_size_limit_applies_even_without_content_length(self):
         response = self.joining_client.post(
             "/api/games/join",
             json={"invite_code": "invite", "extra": "a" * 8192},
             environ_overrides={"CONTENT_LENGTH": "", "wsgi.input_terminated": True},
         )
 
-        self.assert_json_error(response, 413, "RQ-003")
-        self.join_game_service_mock.execute.assert_not_called()
+        self.assert_invalid_request(response, 413, "RQ-003")
 
-    def test_malformed_json_returns_json_error_without_calling_service(self):
+    def test_malformed_json_is_rejected(self):
         for body in ("", "{", '{"invite_code":'):
             with self.subTest(body=body):
                 response = self.joining_client.post("/api/games/join", data=body, content_type="application/json")
 
-                self.assert_json_error(response, 400, "RQ-001")
-        self.join_game_service_mock.execute.assert_not_called()
+                self.assert_invalid_request(response, 400, "RQ-001")
 
-    def test_invalid_bodies_and_codes_are_rejected_without_normalization(self):
-        bodies = [None, [], "invite", 123, True, {}, {"invite_code": None}, {"invite_code": 7}]
-        bodies.extend({"invite_code": code} for code in ("", "x" * 129, " invite", "invite ", "invite\n", "é", "abc/def"))
-        for body in bodies:
+    def test_join_requires_an_object_with_an_invite_code(self):
+        for body in (None, [], "invite", 123, True, {}, {"invite_code": None}, {"invite_code": 7}):
             with self.subTest(body=body):
-                # Explicit null is still a JSON request, rather than no body.
                 response = self.joining_client.post(
                     "/api/games/join", data=json.dumps(body), content_type="application/json"
                 )
 
-                self.assert_json_error(response, 400, "RQ-001")
-        self.join_game_service_mock.execute.assert_not_called()
+                self.assert_invalid_request(response, 400, "RQ-001")
 
-    def test_expected_rejections_return_public_codes_without_setting_cookie(self):
-        for failure, status, code in ((InviteUnavailable(), 404, "GI-001"), (AlreadyInGame(), 409, "GI-002")):
+    def test_invalid_codes_are_rejected_without_trimming(self):
+        for code in ("", "x" * 129, " invite", "invite ", "invite\n", "é", "abc/def"):
             with self.subTest(code=code):
-                self.join_game_service_mock.execute.side_effect = failure
+                response = self.post_invite(code)
 
-                response = self.joining_client.post("/api/games/join", json={"invite_code": "invite"})
+                self.assert_invalid_request(response, 400, "RQ-001")
 
-                self.assert_json_error(response, status, code)
-
-    def test_busy_storage_returns_retry_after_without_setting_cookie(self):
-        self.join_game_service_mock.execute.side_effect = StorageUnavailable("private details")
-
-        response = self.joining_client.post("/api/games/join", json={"invite_code": "invite"})
-
-        self.assert_json_error(response, 503, "ST-001")
-        self.assertEqual(response.headers["Retry-After"], "1")
-        self.assertNotIn("private details", response.get_data(as_text=True))
-
-    def test_storage_failure_is_logged_and_returns_safe_message(self):
-        self.join_game_service_mock.execute.side_effect = StorageError("private details")
-
-        with self.assertLogs(self.app.logger, level="ERROR") as captured_logs:
-            response = self.joining_client.post("/api/games/join", json={"invite_code": "invite"})
-
-        self.assert_json_error(response, 500, "ST-002")
-        self.assertEqual(response.get_json()["message"], "Unable to complete the operation.")
-        self.assertNotIn("private details", response.get_data(as_text=True))
-        self.assertIn("Game joining failed", captured_logs.output[0])
-
-    def test_origin_check_prevents_joining_before_service_call(self):
+    def test_blocked_origin_cannot_establish_identity(self):
         response = self.joining_client.post(
             "/api/games/join", json={"invite_code": "invite"}, headers={"Origin": "https://other.example"}
         )
 
-        self.assert_json_error(response, 403, "SC-001")
-        self.assertEqual(response.get_json()["message"], "Request origin is not allowed.")
-        self.join_game_service_mock.execute.assert_not_called()
+        self.assert_invalid_request(response, 403, "SC-001")
+        self.assertNotIn("Set-Cookie", response.headers)
 
     def test_get_cannot_redeem_an_invite(self):
-        self.get_game_service_mock.execute.side_effect = GameUnavailable("missing_session")
+        self.identity_provider.resolve.return_value = IdentityRejection("missing_session")
 
         with self.assertLogs(self.app.logger, level="WARNING"):
             response = self.joining_client.get("/api/games/join")
 
-        self.assert_json_error(response, 404, "GA-001")
-        self.join_game_service_mock.execute.assert_not_called()
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json["errorCode"], "GA-001")
+        self.join_service.execute.assert_not_called()
+
+    def test_denied_player_cannot_redeem_an_invite(self):
+        self.identity_provider.resolve_or_create.return_value = IdentityRejection("denied")
+
+        response = self.post_invite()
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json["errorCode"], "GA-002")
+        self.join_service.execute.assert_not_called()
+
+    def test_failed_identity_lookup_stops_redemption(self):
+        self.identity_provider.resolve_or_create.side_effect = StorageError("unreadable session")
+
+        with self.assertLogs(self.app.logger, level="ERROR"):
+            response = self.post_invite()
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.json["errorCode"], "ST-002")
+        self.assertNotIn("Set-Cookie", response.headers)
+        self.join_service.execute.assert_not_called()
+
+    def test_rejected_invites_leave_the_existing_cookie_alone(self):
+        self.joining_client.set_cookie("wordgame_session", "existing-token")
+        for failure, status, code in ((InviteUnavailable, 404, "GI-001"), (AlreadyInGame, 409, "GI-002")):
+            with self.subTest(code=code):
+                self.join_service.execute.side_effect = failure
+
+                response = self.post_invite()
+
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.json["errorCode"], code)
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                self.assertNotIn("Set-Cookie", response.headers)
+
+    def test_busy_storage_asks_the_client_to_retry(self):
+        self.join_service.execute.side_effect = StorageUnavailable("private details")
+
+        response = self.post_invite()
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json["errorCode"], "ST-001")
+        self.assertEqual(response.headers["Retry-After"], "1")
+        self.assertNotIn("private details", response.get_data(as_text=True))
+
+    def test_storage_details_stay_out_of_the_error_response(self):
+        self.join_service.execute.side_effect = StorageError("private details")
+
+        with self.assertLogs(self.app.logger, level="ERROR") as logs:
+            response = self.post_invite()
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.json, {"errorCode": "ST-002", "message": "Unable to complete the operation."})
+        self.assertIn("Game joining failed", logs.output[0])

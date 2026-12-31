@@ -4,80 +4,73 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
-from application.game_models import GameCreation, GameJoin, GameLookupResult, Session
+from application.game_models import GameCreation, GameJoin, GameLookupResult
 from application.game_storage import StorageError, StorageUnavailable
 from infrastructure.sqlite_game_storage import SqliteGameStorage
 
 
 class GetGameStorageTests(unittest.TestCase):
     def setUp(self):
-        database_directory = TemporaryDirectory()
-        self.addCleanup(database_directory.cleanup)
-        self.database_path = Path(database_directory.name) / "games.sqlite3"
-        self.game_storage = SqliteGameStorage(self.database_path, timeout_seconds=0)
-        self.game_storage.initialize()
-        self.game_storage.save_creation(GameCreation(
-            "game-one", "waiting", 1, "creator-hash", Session("creator-hash", 1_700_003_600),
-            "invite-hash",
-        ))
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.database_path = Path(directory.name) / "games.sqlite3"
+        self.storage = SqliteGameStorage(self.database_path, timeout_seconds=0)
+        self.storage.initialize()
+        with closing(sqlite3.connect(self.database_path, autocommit=True)) as database:
+            database.execute("INSERT INTO players (id) VALUES ('creator'), ('joiner'), ('stranger')")
+        self.storage.save_creation(GameCreation("game", "waiting", 1, "creator", "invite-hash"))
 
-    def test_waiting_game_returns_creator_seat_without_changing_database(self):
-        before_read = self.database_path.read_bytes()
+    def test_waiting_game_returns_creator_seat(self):
+        before = self.database_path.read_bytes()
 
-        game_lookup = self.game_storage.find_game_for_session("game-one", "creator-hash")
+        result = self.storage.find_game_for_player("game", "creator")
 
-        self.assertEqual(game_lookup, GameLookupResult("game-one", "waiting", 1))
-        self.assertEqual(self.database_path.read_bytes(), before_read)
+        self.assertEqual(result, GameLookupResult("game", "waiting", 1))
+        self.assertEqual(self.database_path.read_bytes(), before)
 
-    def test_missing_game_and_missing_membership_remain_distinguishable(self):
-        before_read = self.database_path.read_bytes()
+    def test_missing_game_returns_none(self):
+        result = self.storage.find_game_for_player("missing", "creator")
 
-        missing_game = self.game_storage.find_game_for_session("missing-game", "creator-hash")
-        nonmember_game = self.game_storage.find_game_for_session("game-one", "stranger-hash")
+        self.assertIsNone(result)
 
-        self.assertIsNone(missing_game)
-        self.assertEqual(nonmember_game, GameLookupResult("game-one", "waiting", None))
-        self.assertEqual(self.database_path.read_bytes(), before_read)
+    def test_lookup_returns_only_the_callers_seat(self):
+        self.storage.redeem_invite(GameJoin("invite-hash", "joiner"))
 
-    def test_joined_game_returns_each_callers_seat_and_no_seat_for_a_stranger(self):
-        self.game_storage.redeem_invite(GameJoin(
-            "invite-hash", "joining-hash", Session("joining-hash", 1_700_003_600),
-        ))
+        for player_id, seat in (("creator", 1), ("joiner", 2), ("stranger", None)):
+            with self.subTest(player_id=player_id):
+                result = self.storage.find_game_for_player("game", player_id)
 
-        for session_hash, seat in (("creator-hash", 1), ("joining-hash", 2), ("stranger-hash", None)):
-            with self.subTest(session_hash=session_hash):
-                self.assertEqual(
-                    self.game_storage.find_game_for_session("game-one", session_hash),
-                    GameLookupResult("game-one", "ready", seat),
-                )
+                self.assertEqual(result, GameLookupResult("game", "ready", seat))
 
-    def test_membership_in_another_game_does_not_grant_a_seat(self):
-        self.game_storage.save_creation(GameCreation(
-            "game-two", "waiting", 1, "other-creator-hash",
-            Session("other-creator-hash", 1_700_003_600), "other-invite-hash",
-        ))
+    def test_owning_another_game_does_not_grant_a_seat(self):
+        self.storage.save_creation(GameCreation("other-game", "waiting", 1, "stranger", "other-invite"))
 
-        game_lookup = self.game_storage.find_game_for_session("game-one", "other-creator-hash")
+        result = self.storage.find_game_for_player("game", "stranger")
 
-        self.assertEqual(game_lookup, GameLookupResult("game-one", "waiting", None))
+        self.assertEqual(result, GameLookupResult("game", "waiting", None))
 
-    def test_exclusive_lock_reports_retryable_read_failure_and_read_recovers(self):
-        with closing(sqlite3.connect(self.database_path)) as locked_database:
-            locked_database.execute("BEGIN EXCLUSIVE")
+    def test_exclusive_lock_causes_a_retryable_error(self):
+        with closing(sqlite3.connect(self.database_path)) as database:
+            database.execute("BEGIN EXCLUSIVE")
 
             with self.assertRaises(StorageUnavailable):
-                self.game_storage.find_game_for_session("game-one", "creator-hash")
+                self.storage.find_game_for_player("game", "creator")
 
-        self.assertEqual(
-            self.game_storage.find_game_for_session("game-one", "creator-hash"),
-            GameLookupResult("game-one", "waiting", 1),
-        )
+    def test_read_succeeds_after_lock_is_released(self):
+        with closing(sqlite3.connect(self.database_path)) as database:
+            database.execute("BEGIN EXCLUSIVE")
+            with self.assertRaises(StorageUnavailable):
+                self.storage.find_game_for_player("game", "creator")
+
+        result = self.storage.find_game_for_player("game", "creator")
+
+        self.assertEqual(result, GameLookupResult("game", "waiting", 1))
 
     def test_query_failure_is_translated_to_storage_error(self):
-        with closing(sqlite3.connect(self.database_path)) as database, database:
+        with closing(sqlite3.connect(self.database_path)) as database:
             database.execute("DROP TABLE game_seats")
 
-        with self.assertRaises(StorageError) as raised_error:
-            self.game_storage.find_game_for_session("game-one", "creator-hash")
+        with self.assertRaises(StorageError) as error:
+            self.storage.find_game_for_player("game", "creator")
 
-        self.assertIsInstance(raised_error.exception.__cause__, sqlite3.Error)
+        self.assertIsInstance(error.exception.__cause__, sqlite3.Error)

@@ -45,31 +45,17 @@ References:
 
 ## Session expiry and continued access to games
 
-Recorded: 2026-12-07. Status: unresolved; agree on access continuity with Violet
-before treating the current session lifetime as the long-term design. Recording
-this question does not authorize an implementation change.
-
-### Current behavior and concern
-
-The anonymous browser session expires 90 days after its creation. Creating more
-games does not extend that expiry. Seats in multiple games reference the same
-session hash. After expiry, a create-game request establishes a new session;
-that new session does not inherit the old session's seats.
-
-For example, a player could create one game per day and begin another shortly
-before the original session expires. Expiring that identity would strand even
-the recently created game. The games and seats remain stored; the problem is
-continued access, not deletion. Retrieval and gameplay are not implemented in
-this comparison, so this is a consequence of the identity design rather than an
-observed interruption during gameplay.
+Alpha uses anonymous players and a fixed 90-day session lifetime. Creating more
+games does not extend it. Seats belong to a player and survive session expiry.
+A new anonymous identity cannot recover those seats, even if a game was created
+immediately before expiry. Losing the cookie or switching browsers has the same
+practical effect. Recovery and renewal remain open for later releases.
 
 ### Resolve before relying on this for ongoing games
 
 - Agree what access continuity players should expect during active play, after
   inactivity, and after losing their cookie.
-- Design session renewal or recovery, and distinguish expiring credentials from
-  continued ownership of games. A future user/account ID could provide stable
-  ownership, but that feature and its migration are not yet designed.
+- Decide how to recognize the same player across devices and recover access after expiry.
 - Agree on the lifetime policy rather than assuming that 90 days from the first
   game is acceptable. Consider both security and the long-running game experience.
 - Specify behavior and tests around expiry, including a newly created game near
