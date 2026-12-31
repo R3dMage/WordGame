@@ -3,6 +3,7 @@
 from abc import ABC, abstractmethod
 
 from application.game_models import GameCreation, GameJoin, GameLookupResult
+from application.play_state import PlayState
 
 
 class StorageError(Exception):
@@ -19,6 +20,10 @@ class InviteUnavailable(Exception):
 
 class AlreadyInGame(Exception):
     """The caller already occupies a seat in the invited game."""
+
+
+class StalePlayState(Exception):
+    """The saved game no longer matches the version the caller started from."""
 
 
 class GameStorage(ABC):
@@ -51,4 +56,28 @@ class GameStorage(ABC):
         or AlreadyInGame for existing membership. These expected rejections and
         any storage failure must leave all previously stored data unchanged.
         Raise StorageUnavailable for contention, or StorageError otherwise.
+        """
+
+    @abstractmethod
+    def load_play_state(self, game_id: str) -> PlayState | None:
+        """Return the validated position or None if no position has been saved.
+
+        Reading never deals tiles or changes stored data, even for a ready game.
+        Raise StorageUnavailable for contention or StorageError for an invalid
+        saved position or other storage failure.
+        """
+
+    @abstractmethod
+    def save_play_state(self, game_id: str, state: PlayState) -> int:
+        """Save the whole position atomically and return its committed version.
+
+        Pass state.version = 0 for the first save, which returns 1. Each
+        update requires the current version and increments it once. Storage
+        leaves the input unchanged. To keep using the same object, assign
+        state.version = storage.save_play_state(game_id, state).
+
+        Raise StalePlayState if a first save would overwrite an existing row
+        or an update finds no matching version. Raise StorageUnavailable for
+        contention or StorageError for other failures. All failures leave the
+        previous row untouched.
         """

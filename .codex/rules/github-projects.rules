@@ -1,0 +1,59 @@
+# WordGame's Initial Launch Backlog at https://github.com/users/R3dMage/projects/2
+# These prefixes apply to all Codex agents in a trusted checkout. They do not
+# validate trailing arguments. Keep owner, project, and field flags in this order.
+# The match and not_match examples are local policy tests only.
+
+prefix_rule(
+    pattern = [
+        "gh", "project", ["view", "field-list", "item-list"],
+        "2", "--owner", "R3dMage", "--format", "json",
+    ],
+    decision = "allow",
+    justification = "Read the WordGame board, field definitions, and cards.",
+    match = [
+        "gh project view 2 --owner R3dMage --format json",
+        "gh project field-list 2 --owner R3dMage --format json",
+        "gh project item-list 2 --owner R3dMage --format json --limit 100",
+    ],
+    not_match = [
+        "gh project view 3 --owner R3dMage --format json",
+        "gh project item-list 2 --owner someone-else --format json",
+        "gh project item-create 2 --owner R3dMage --format json --title Example --body Checklist",
+        "gh project item-delete 2 --owner R3dMage --id EXAMPLE",
+    ],
+)
+
+# Create issues through the GitHub plugin. GitHub Projects adds them to Backlog.
+# Refresh these IDs with project view and field-list if the board, field,
+# or options are replaced.
+# In PowerShell, single-quote each status option ID as shown in the examples.
+# The quotes belong to the command. The pattern matches the ID alone.
+prefix_rule(
+    pattern = [
+        "gh", "project", "item-edit",
+        "--project-id", "PVT_kwHOAQtV3M4Bxd7T",
+        "--field-id", "PVTSSF_lAHOAQtV3M4Bxd7TzhvV3Rk",
+        "--single-select-option-id", [
+            "f75ad846",  # Backlog
+            "61e4505c",  # Ready
+            "47fc9ee4",  # In progress
+            "df73e18b",  # In review
+            "98236657",  # Done
+        ],
+        "--id",
+    ],
+    decision = "allow",
+    justification = "Set a WordGame card's Status to one of the five board columns.",
+    match = [
+        "gh project item-edit --project-id PVT_kwHOAQtV3M4Bxd7T --field-id PVTSSF_lAHOAQtV3M4Bxd7TzhvV3Rk --single-select-option-id 'f75ad846' --id EXAMPLE",
+        "gh project item-edit --project-id PVT_kwHOAQtV3M4Bxd7T --field-id PVTSSF_lAHOAQtV3M4Bxd7TzhvV3Rk --single-select-option-id '61e4505c' --id EXAMPLE",
+        "gh project item-edit --project-id PVT_kwHOAQtV3M4Bxd7T --field-id PVTSSF_lAHOAQtV3M4Bxd7TzhvV3Rk --single-select-option-id '47fc9ee4' --id EXAMPLE",
+        "gh project item-edit --project-id PVT_kwHOAQtV3M4Bxd7T --field-id PVTSSF_lAHOAQtV3M4Bxd7TzhvV3Rk --single-select-option-id 'df73e18b' --id EXAMPLE",
+        "gh project item-edit --project-id PVT_kwHOAQtV3M4Bxd7T --field-id PVTSSF_lAHOAQtV3M4Bxd7TzhvV3Rk --single-select-option-id '98236657' --id EXAMPLE",
+    ],
+    not_match = [
+        "gh project item-edit --project-id PVT_kwHOAQtV3M4Bxd7T --field-id OTHER --single-select-option-id 'f75ad846' --id EXAMPLE",
+        "gh project item-edit --project-id PVT_kwHOAQtV3M4Bxd7T --field-id PVTSSF_lAHOAQtV3M4Bxd7TzhvV3Rk --single-select-option-id 'OTHER' --id EXAMPLE",
+        "gh project item-edit --id EXAMPLE --title Changed",
+    ],
+)

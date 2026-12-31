@@ -130,6 +130,10 @@ and recovery remain unresolved as described in `OPEN-QUESTIONS.md`.
 
 ## Test and coverage reference
 
+**Aim for 100% statement and branch coverage.** A coverage gap alone does
+not block a change. Use the report to find untested behavior and add tests
+where they protect a requirement or catch a realistic failure.
+
 Activate the virtual environment from the repository folder using the
 [Windows setup](README.md#run-locally-on-windows).
 
@@ -138,8 +142,11 @@ python -m coverage run -m unittest discover -s tests -v
 python -m coverage report
 ```
 
-The local coverage configuration requires 100% coverage for `app`, `startup`,
-`api`, `application`, and `infrastructure`, with no project-specific exclusions.
+The [coverage settings](.coveragerc) include `app`, `startup`, `api`,
+`application`, and `infrastructure` with no project-specific exclusions.
+Read the `TOTAL` row for overall coverage and the `Missing` column for
+untested lines and branches. There is no minimum percentage to pass.
+
 If Python reports `No module named 'coverage'`, install `requirements-dev.txt`
 using the [first-time setup](README.md#first-time-setup).
 
@@ -202,19 +209,64 @@ origin checks, response caching, and cookie settings. Sessions currently have a
 fixed 90-day lifetime. Continued access after expiry and record cleanup remain
 [open questions](OPEN-QUESTIONS.md#session-expiry-and-continued-access-to-games).
 
-Startup creates a missing SQLite database with five tables at version 3.
 Both `sessions.player_id` and `game_seats.player_id` reference `players.id`.
 Players can have a null display name. Removing a session leaves seat ownership intact.
 
-Startup reuses version 3 and refuses older versions without modifying them.
-There are no automatic migrations or resets. For a disposable Alpha database,
-stop the app and move the old file aside before restarting. Check the configured
-path first. The previous app cannot open a version 3 file.
+### Resetting a development database
+
+During development and beta testing, WordGame uses
+[one current SQLite schema](infrastructure/sqlite_game_storage.py).
+Startup creates six `STRICT` tables in an empty database. Ordinary restarts
+preserve players, sessions, games, seats, invites, and play states. WordGame
+never resets a database automatically or checks its schema version.
+
+Recreate the development database whenever the schema changes, including
+when switching back to a branch that expects a different schema. Skipping
+the reset can cause a request to fail later when it uses a missing table
+or column. **A reset discards all players, sessions, games, seats, invites,
+and play states in that database.**
+
+1. Stop the local Flask app or Docker container using the database.
+2. Confirm which file the app uses. Check `WORDGAME_DATABASE` and any Docker
+   mount. The [README](README.md#run-locally-on-windows) uses
+   `data/wordgame-flask.sqlite3` for Flask and `data/wordgame.sqlite3` for
+   local Docker. With no override, Flask uses `instance/wordgame.sqlite3`.
+3. Delete only that local development database file. Keep the data directory.
+4. Restart the updated app. Confirm that it recreates the file and that
+   you can create a new game.
+
+Notify Violet **before merging** a schema change that requires a VPS reset.
+The current app can keep using its database until Violet is ready for the
+[manual release](#deployment). She stops the old app and deletes the VPS
+database manually so the new version can create it on startup.
+Revisit the [database policy](WORDGAME-DESIGN.md#development-database-policy)
+before entering production with player data worth preserving.
 
 ## Deployment
 
-The release workflow deploys merges to `main`. For local development, see the
-[README](README.md#run-locally-on-windows).
+Pull requests to `main` still run tests and build the image automatically.
+Pushing or merging to `main` does not start a release, publish an image,
+or deploy to the VPS.
+
+### Release the current version of `main` to the VPS
+
+1. Review changes since the last VPS deployment. If a schema change requires
+   a reset, coordinate with Violet and wait for her to confirm the reset is
+   complete before starting the release.
+2. In GitHub, open **Actions** → [**Release**](https://github.com/R3dMage/WordGame/actions/workflows/release.yml)
+   and click **Run workflow**.
+3. Select `main` under **Branch** and click **Run workflow** to start.
+4. Open the run and check that both `publish` and `deploy` succeed.
+
+The [Release workflow](.github/workflows/release.yml) tags the image with
+the value in [VERSION](VERSION) followed by a dot and the workflow run number.
+It publishes the image to GitHub Container Registry and deploys that same
+tag to the VPS. Choosing another branch can still publish an image, but
+only `main` runs the deployment job.
+
+### Environment and setup
+
+For local development, see the [README](README.md#run-locally-on-windows).
 
 For the VPS account, directory ownership, and persistent storage setup, see
 [deployment/README.md](deployment/README.md). Deployment connects as `debian`,

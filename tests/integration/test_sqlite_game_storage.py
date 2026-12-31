@@ -4,10 +4,16 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
-from application.game_models import GameCreation
+from application.game_models import GameCreation, GameJoin, GameLookupResult
 from application.game_storage import StorageError, StorageUnavailable
 from application.identity_models import Player, PlayerSession
-from infrastructure.sqlite_game_storage import SqliteGameStorage, UnsupportedSchemaError
+from infrastructure.sqlite_game_storage import SqliteGameStorage
+
+
+INSERT_PLAY_STATE = """
+    INSERT INTO play_states (game_id, state_json, current_seat, last_activity_at, version)
+    VALUES (?, ?, ?, ?, ?)
+"""
 
 
 class DatabaseInitializationTests(unittest.TestCase):
@@ -17,41 +23,65 @@ class DatabaseInitializationTests(unittest.TestCase):
         self.database_path = Path(directory.name) / "data" / "games.sqlite3"
         self.storage = SqliteGameStorage(self.database_path)
 
-    def test_first_start_creates_the_five_tables(self):
+    def test_first_start_creates_all_tables_in_strict_mode(self):
         self.storage.initialize()
 
         with closing(sqlite3.connect(self.database_path)) as database:
-            tables = database.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
-            version = database.execute("PRAGMA user_version").fetchone()[0]
+            tables = database.execute("""
+                SELECT name, strict FROM pragma_table_list
+                WHERE schema = 'main' AND name NOT GLOB 'sqlite_*'
+            """).fetchall()
         self.assertCountEqual(tables, [
-            ("players",), ("sessions",), ("games",), ("game_seats",), ("game_invites",),
+            ("players", 1), ("sessions", 1), ("games", 1),
+            ("game_seats", 1), ("game_invites", 1), ("play_states", 1),
         ])
-        self.assertEqual(version, 3)
 
-    def test_restart_preserves_existing_data(self):
+    def test_restart_preserves_player_session_game_seat_and_invite(self):
         self.storage.initialize()
-        self.storage.save_player_and_session(Player("creator"), PlayerSession("creator", "hash", 100))
+        session = PlayerSession("creator", "session-hash", 100)
+        self.storage.save_player_and_session(Player("creator"), session)
         self.storage.save_creation(GameCreation("game", "waiting", 1, "creator", "invite-hash"))
         before = self.database_path.read_bytes()
 
-        self.storage.initialize()
+        reopened_storage = SqliteGameStorage(self.database_path)
+        reopened_storage.initialize()
 
         self.assertEqual(self.database_path.read_bytes(), before)
+        self.assertEqual(reopened_storage.find_session("session-hash"), session)
+        self.assertEqual(
+            reopened_storage.find_game_for_player("game", "creator"),
+            GameLookupResult("game", "waiting", 1),
+        )
+        with closing(sqlite3.connect(self.database_path)) as database:
+            invites = database.execute("SELECT invite_hash, game_id FROM game_invites").fetchall()
+        self.assertEqual(invites, [("invite-hash", "game")])
 
-    def test_incompatible_database_is_left_untouched(self):
+    def test_initialization_leaves_an_existing_schema_untouched(self):
         self.database_path.parent.mkdir()
-        for version in (1, 2, 4):
-            with self.subTest(version=version):
-                with closing(sqlite3.connect(self.database_path, autocommit=True)) as database:
-                    database.execute(f"PRAGMA user_version = {version}")
-                    database.execute("CREATE TABLE IF NOT EXISTS existing_data (id INTEGER)")
-                    database.execute("INSERT INTO existing_data VALUES (1)")
-                before = self.database_path.read_bytes()
+        with closing(sqlite3.connect(self.database_path)) as database:
+            database.execute("CREATE TABLE notes (text TEXT)")
+        before_startup = self.database_path.read_bytes()
 
-                with self.assertRaises(UnsupportedSchemaError):
-                    self.storage.initialize()
+        self.storage.initialize()
 
-                self.assertEqual(self.database_path.read_bytes(), before)
+        self.assertEqual(self.database_path.read_bytes(), before_startup)
+
+    def test_manual_reset_creates_a_fresh_usable_database_on_restart(self):
+        self.storage.initialize()
+        session = PlayerSession("creator", "session-hash", 100)
+        self.storage.save_player_and_session(Player("creator"), session)
+        creation = GameCreation("game", "waiting", 1, "creator", "invite-hash")
+        self.storage.save_creation(creation)
+        self.database_path.unlink()
+
+        reopened_storage = SqliteGameStorage(self.database_path)
+        reopened_storage.initialize()
+
+        self.assertIsNone(reopened_storage.find_session("session-hash"))
+        reopened_storage.save_player_and_session(Player("creator"), session)
+        reopened_storage.save_creation(creation)
+        self.assertEqual(reopened_storage.find_session("session-hash"), session)
+        self.assertEqual(reopened_storage.find_game_for_player("game", "creator").seat, 1)
 
 
 class SqliteIdentityStorageTests(unittest.TestCase):
@@ -141,9 +171,73 @@ class SqliteGameStorageTests(unittest.TestCase):
         games = self.database.execute("SELECT id, status FROM games").fetchall()
         seats = self.database.execute("SELECT game_id, seat, player_id FROM game_seats").fetchall()
         invites = self.database.execute("SELECT game_id, invite_hash FROM game_invites").fetchall()
+        play_states = self.database.execute("SELECT game_id FROM play_states").fetchall()
         self.assertEqual(games, [("game", "waiting")])
         self.assertEqual(seats, [("game", 1, "creator")])
         self.assertEqual(invites, [("game", "invite-hash")])
+        self.assertEqual(play_states, [])
+
+    def test_waiting_game_can_record_seat_two_as_next_before_anyone_joins(self):
+        self.storage.save_creation(self.creation)
+        play_state = ("game", '{"board":[]}', 2, 1_700_000_000, 1)
+
+        self.database.execute(INSERT_PLAY_STATE, play_state)
+
+        stored_state = self.database.execute("""
+            SELECT game_id, state_json, current_seat, last_activity_at, version
+            FROM play_states
+        """).fetchone()
+        self.assertEqual(stored_state, play_state)
+
+    def test_schema_allows_a_third_seat_and_its_turn(self):
+        self.storage.save_creation(self.creation)
+        self.database.execute("INSERT INTO players (id) VALUES ('second'), ('third')")
+        self.storage.redeem_invite(GameJoin("invite-hash", "second"))
+
+        # Only the application limits games to two players.
+        self.database.execute("INSERT INTO game_seats (game_id, seat, player_id) VALUES ('game', 3, 'third')")
+        self.database.execute(INSERT_PLAY_STATE, ("game", "{}", 3, 1_700_000_000, 1))
+
+        seats = self.database.execute("SELECT seat FROM game_seats ORDER BY seat").fetchall()
+        current_seat = self.database.execute("SELECT current_seat FROM play_states").fetchone()[0]
+        self.assertEqual(seats, [(1,), (2,), (3,)])
+        self.assertEqual(current_seat, 3)
+
+    def test_seat_numbers_must_be_positive_integers(self):
+        self.storage.save_creation(self.creation)
+
+        for seat in (None, -1, 0, 1.5, "three"):
+            with self.subTest(column="game_seats.seat", seat=seat):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    self.database.execute("UPDATE game_seats SET seat = ?", (seat,))
+            with self.subTest(column="play_states.current_seat", seat=seat):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    self.database.execute(INSERT_PLAY_STATE, ("game", "{}", seat, 1_700_000_000, 1))
+
+    def test_play_state_rejects_a_second_row_for_the_same_game(self):
+        self.storage.save_creation(self.creation)
+        self.database.execute(INSERT_PLAY_STATE, ("game", "{}", 1, 1_700_000_000, 1))
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.database.execute(INSERT_PLAY_STATE, ("game", '{"board":[]}', 2, 1_700_000_100, 2))
+
+    def test_play_state_requires_an_existing_game(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.database.execute(INSERT_PLAY_STATE, ("missing-game", "{}", 1, 1_700_000_000, 1))
+
+    def test_play_state_rejects_null_fields(self):
+        self.storage.save_creation(self.creation)
+        invalid_states = [
+            ("null game", (None, "{}", 1, 1_700_000_000, 1)),
+            ("null JSON", ("game", None, 1, 1_700_000_000, 1)),
+            ("null activity time", ("game", "{}", 1, None, 1)),
+            ("null version", ("game", "{}", 1, 1_700_000_000, None)),
+        ]
+
+        for reason, play_state in invalid_states:
+            with self.subTest(reason=reason):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    self.database.execute(INSERT_PLAY_STATE, play_state)
 
     def test_one_player_can_own_seats_in_multiple_games(self):
         self.storage.save_creation(self.creation)
