@@ -123,6 +123,10 @@ and recovery remain unresolved as described in `OPEN-QUESTIONS.md`.
 
 ## Test and coverage reference
 
+**Aim for 100% statement and branch coverage.** A coverage gap alone does
+not block a change. Use the report to find untested behavior and add tests
+where they protect a requirement or catch a realistic failure.
+
 Activate the virtual environment from the repository folder using the
 [Windows setup](README.md#run-locally-on-windows).
 
@@ -131,8 +135,11 @@ python -m coverage run -m unittest discover -s tests -v
 python -m coverage report
 ```
 
-The local coverage configuration requires 100% coverage for `app`, `startup`,
-`api`, `application`, and `infrastructure`, with no project-specific exclusions.
+The [coverage settings](.coveragerc) include `app`, `startup`, `api`,
+`application`, and `infrastructure` with no project-specific exclusions.
+Read the `TOTAL` row for overall coverage and the `Missing` column for
+untested lines and branches. There is no minimum percentage to pass.
+
 If Python reports `No module named 'coverage'`, install `requirements-dev.txt`
 using the [first-time setup](README.md#first-time-setup).
 
