@@ -35,6 +35,13 @@ the rule even when an ID starts with a digit and contains letters.
 Follow the established collaborative planning and implementation
 process before making changes.
 
+## WordGame tests
+
+Use the [wordgame-tests skill](.agents/skills/wordgame-tests/SKILL.md)
+when planning, writing, changing, or reviewing WordGame unit or integration
+tests. This includes tests written as part of feature work and bug fixes.
+Keep reviews read-only unless Violet asks for edits.
+
 ## VPS releases
 
 Pushing or merging to `main` leaves the VPS running its current version.
