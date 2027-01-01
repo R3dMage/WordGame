@@ -108,6 +108,14 @@ class SqliteGameStorage(GameStorage, IdentityStorage):
             expires_at=session_row["expires_at"],
         )
 
+    def update_session_expiry(self, session: PlayerSession, expires_at: int) -> bool:
+        with self._connection() as database:
+            result = database.execute(
+                "UPDATE sessions SET expires_at = ? WHERE token_hash = ? AND expires_at = ?",
+                (expires_at, session.token_hash, session.expires_at),
+            )
+            return result.rowcount == 1
+
     def find_game_for_player(self, game_id: str, player_id: str) -> GameLookupResult | None:
         with self._connection() as database:
             game_row = database.execute(

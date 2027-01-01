@@ -122,6 +122,22 @@ class SqliteIdentityStorageTests(unittest.TestCase):
 
         self.assertIsNone(session)
 
+    def test_renewal_extends_only_the_selected_session(self):
+        # Arrange
+        creator_session = PlayerSession("creator", "creator-hash", expires_at=100)
+        friend_session = PlayerSession("friend", "friend-hash", expires_at=100)
+        self.storage.save_player_and_session(Player("creator"), creator_session)
+        self.storage.save_player_and_session(Player("friend"), friend_session)
+
+        # Act
+        self.storage.update_session_expiry(creator_session, expires_at=200)
+
+        # Assert
+        saved_creator_session = self.storage.find_session(creator_session.token_hash)
+        saved_friend_session = self.storage.find_session(friend_session.token_hash)
+        self.assertEqual(saved_creator_session.expires_at, 200)
+        self.assertEqual(saved_friend_session.expires_at, 100)
+
     def test_session_is_required_to_belong_to_the_new_player(self):
         other_player = Player("friend")
 
