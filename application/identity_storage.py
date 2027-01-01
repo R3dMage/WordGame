@@ -11,6 +11,13 @@ class IdentityStorage(ABC):
         """Return the stored session, leaving expiration checks to the caller."""
 
     @abstractmethod
+    def update_session_expiry(self, session: PlayerSession, expires_at: int) -> bool:
+        """Update only this session's expiry.
+
+        Return False if the session disappeared or its expiry changed since lookup.
+        """
+
+    @abstractmethod
     def save_player_and_session(self, player: Player, session: PlayerSession) -> None:
         """Save a new player and their first session together or neither.
 

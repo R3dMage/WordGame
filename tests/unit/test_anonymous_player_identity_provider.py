@@ -51,6 +51,7 @@ class AnonymousPlayerIdentityProviderTests(unittest.TestCase):
 
         self.assertEqual(identity, PlayerIdentity("known"))
         self.storage.find_session.assert_called_once_with(token_hash)
+        self.storage.update_session_expiry.assert_not_called()
         self.storage.save_player_and_session.assert_not_called()
 
     def test_valid_session_keeps_its_player_and_cookie(self):
@@ -61,7 +62,75 @@ class AnonymousPlayerIdentityProviderTests(unittest.TestCase):
 
         self.assertEqual(identity, PlayerIdentity("known"))
         self.identifiers.new_session_token.assert_not_called()
+        self.storage.update_session_expiry.assert_not_called()
         self.storage.save_player_and_session.assert_not_called()
+
+    def test_default_policy_allows_renewal_in_the_same_second(self):
+        lifetime = 90 * 24 * 60 * 60
+        now = 100
+        self.clock.now.return_value = now
+        token_hash = hashlib.sha256(b"existing").hexdigest()
+        session = PlayerSession("known", token_hash, expires_at=now + lifetime)
+        self.storage.find_session.return_value = session
+        self.storage.update_session_expiry.return_value = True
+
+        cookie = self.provider.renew_session("existing")
+
+        self.storage.find_session.assert_called_once_with(token_hash)
+        self.storage.update_session_expiry.assert_called_once_with(session, now + lifetime)
+        self.assertEqual(cookie, NewSessionCookie("existing", lifetime))
+
+    def test_renewal_waits_for_the_configured_interval(self):
+        provider = AnonymousPlayerIdentityProvider(
+            self.storage, self.clock, self.identifiers,
+            session_lifetime_seconds=60, renewal_interval_seconds=10,
+        )
+        last_renewal = 100
+        self.storage.find_session.return_value = PlayerSession("known", "hash", expires_at=last_renewal + 60)
+        self.clock.now.return_value = last_renewal + 9
+
+        cookie = provider.renew_session("existing")
+
+        self.assertIsNone(cookie)
+        self.storage.update_session_expiry.assert_not_called()
+
+    def test_renewal_at_the_interval_extends_the_same_session_for_a_full_lifetime(self):
+        provider = AnonymousPlayerIdentityProvider(
+            self.storage, self.clock, self.identifiers,
+            session_lifetime_seconds=60, renewal_interval_seconds=10,
+        )
+        last_renewal = 100
+        session = PlayerSession("known", "hash", expires_at=last_renewal + 60)
+        self.storage.find_session.return_value = session
+        self.storage.update_session_expiry.return_value = True
+        now = last_renewal + 10
+        self.clock.now.return_value = now
+
+        cookie = provider.renew_session("existing")
+
+        self.storage.update_session_expiry.assert_called_once_with(session, now + 60)
+        self.assertEqual(cookie, NewSessionCookie("existing", 60))
+        self.identifiers.new_session_token.assert_not_called()
+        self.storage.save_player_and_session.assert_not_called()
+
+    def test_renewal_cannot_revive_a_session_at_expiry(self):
+        self.storage.find_session.return_value = PlayerSession("known", "hash", expires_at=100)
+        self.clock.now.return_value = 100
+
+        cookie = self.provider.renew_session("expired")
+
+        self.assertIsNone(cookie)
+        self.storage.update_session_expiry.assert_not_called()
+        self.storage.save_player_and_session.assert_not_called()
+
+    def test_renewal_returns_no_cookie_if_the_session_changed_after_lookup(self):
+        self.storage.find_session.return_value = PlayerSession("known", "hash", expires_at=101)
+        self.storage.update_session_expiry.return_value = False
+
+        cookie = self.provider.renew_session("existing")
+
+        self.storage.update_session_expiry.assert_called_once()
+        self.assertIsNone(cookie)
 
     def test_missing_or_malformed_cookie_needs_no_database_lookup(self):
         for token, reason in ((None, "missing_session"), ("", "invalid_session"), ("x" * 129, "invalid_session")):
@@ -121,3 +190,9 @@ class AnonymousPlayerIdentityProviderTests(unittest.TestCase):
             with self.subTest(lifetime=lifetime):
                 with self.assertRaises(ValueError):
                     AnonymousPlayerIdentityProvider(self.storage, self.clock, self.identifiers, lifetime)
+
+    def test_renewal_interval_cannot_be_negative(self):
+        with self.assertRaises(ValueError):
+            AnonymousPlayerIdentityProvider(
+                self.storage, self.clock, self.identifiers, renewal_interval_seconds=-1
+            )
