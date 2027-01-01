@@ -42,6 +42,37 @@ when planning, writing, changing, or reviewing WordGame unit or integration
 tests. This includes tests written as part of feature work and bug fixes.
 Keep reviews read-only unless Violet asks for edits.
 
+### Test-driven development
+
+Use test-driven development (TDD) for new behavior and bug fixes.
+
+**During design**
+
+- Propose each test by its actual method name. Explain in plain English
+  what behavior it protects and why that matters to WordGame.
+- Identify separately any tests that arise from implementation choices
+  beyond the agreed requirements.
+- Get Violet's approval of the proposed tests as part of the design
+  discussion before writing tests or production code.
+
+**During implementation**
+
+1. **Red** — Write the approved tests first. Run them and verify that
+   they fail for the intended reasons.
+2. **Green** — Implement the agreed behavior and verify that the tests pass.
+3. **Review** — Check the tests and production code for readability and
+   maintainability. Refactor only if you identify a concrete improvement.
+   Run the full suite and check coverage whether or not you refactor.
+
+**Test scope**
+
+- Each test must do exactly what its name describes. Keep unrelated
+  assertions, additional scenarios, and speculative requirements out of it.
+- If implementation reveals a need for another test, explain its proposed
+  name and value to Violet and get her approval before writing it.
+- Before presenting the work, check each test against its approved name
+  and purpose.
+
 ## VPS releases
 
 Pushing or merging to `main` leaves the VPS running its current version.
